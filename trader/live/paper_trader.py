@@ -123,8 +123,10 @@ class PaperTrader:
             if qty <= 0:
                 continue
             self._order(w.code, qty, side="buy")
-            self.store.open(w.code, trade_date, d.price, qty, name=w.name)
-            self._log_trade("buy", w.code, w.name, qty, d.price, reason=f"score {d.score:+.2f}")
+            if not self.dry_run:  # dry-run은 부작용 없는 미리보기
+                self.store.open(w.code, trade_date, d.price, qty, name=w.name)
+                self._log_trade("buy", w.code, w.name, qty, d.price,
+                                reason=f"score {d.score:+.2f}")
             bought.append(w.code)
             print(f"  매수: {w.code} {w.name} {qty}주 @ {d.price:.0f} (score {d.score:+.2f})")
         return bought
@@ -138,9 +140,10 @@ class PaperTrader:
             if (trade_date - entry).days >= self.params.hold_days:
                 price = self._safe_price(code)
                 self._order(code, pos["qty"], side="sell")
-                self.store.close(code)
-                self._log_trade("sell", code, pos.get("name", code), pos["qty"], price,
-                                 reason="보유기간 만료", entry_price=pos["entry_price"])
+                if not self.dry_run:
+                    self.store.close(code)
+                    self._log_trade("sell", code, pos.get("name", code), pos["qty"],
+                                    price, reason="보유기간 만료", entry_price=pos["entry_price"])
                 sold.append(code)
                 print(f"  매도: {code} {pos['qty']}주 (보유 {(trade_date-entry).days}일)")
         if not sold:
@@ -170,12 +173,13 @@ class PaperTrader:
 
             if reason:
                 self._order(code, pos["qty"], side="sell")
-                self.store.close(code)
-                self._log_trade("sell", code, pos.get("name", code), pos["qty"], price,
-                                 reason=reason, entry_price=entry)
+                if not self.dry_run:
+                    self.store.close(code)
+                    self._log_trade("sell", code, pos.get("name", code), pos["qty"],
+                                    price, reason=reason, entry_price=entry)
                 sold.append((code, reason))
                 print(f"  청산: {code} {pos['qty']}주 @ {price:.0f} — {reason}")
-            else:
+            elif not self.dry_run:
                 self.store.save()  # high_water 영속화
         if not sold:
             print("리스크 청산 대상 없음.")

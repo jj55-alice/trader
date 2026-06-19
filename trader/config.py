@@ -28,12 +28,12 @@ def load_dotenv(path: Path = DEFAULT_ENV) -> None:
 
 
 def _load_yaml(path: Path) -> dict:
+    if not path.exists():
+        return {}  # 없으면 빈 설정 → 전략/매매는 기본값. (PyYAML 불필요)
     try:
         import yaml
     except ImportError as e:  # pragma: no cover
         raise ImportError("설정 로드에 PyYAML 필요: pip install pyyaml") from e
-    if not path.exists():
-        return {}  # 없으면 빈 설정 → 전략/매매는 기본값, watchlist는 비어 있음
     return yaml.safe_load(path.read_text()) or {}
 
 

@@ -64,7 +64,8 @@ trader/
 scripts/
   verify_kis.py         KIS 연결 점검 (토큰+현재가)
   screen.py             자동 종목 스크리닝 → watchlist 생성
-  run_backtest.py       백테스트 실행
+  run_backtest.py       백테스트 실행 (합성/적재 분봉)
+  backtest_daily.py     실데이터 일봉 근사 백테스트 (분봉 누적 전 임시 점검용)
   tune.py               파라미터 튜닝 실행
   record_today.py       장 마감 후 당일 분봉 적재 (cron 권장)
   paper_trade.py        모의투자 entry/exit/status
