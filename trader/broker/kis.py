@@ -191,6 +191,9 @@ class KISClient:
         else:
             raise ValueError("side must be 'buy' or 'sell'")
 
+        if not self.cfg.account_no:
+            raise ValueError("계좌번호(KIS_ACCOUNT_NO)가 설정되지 않았습니다.")
+
         url = f"{self.cfg.base_url}/uapi/domestic-stock/v1/trading/order-cash"
         body = {
             "CANO": self.cfg.account_no,
@@ -200,6 +203,20 @@ class KISClient:
             "ORD_QTY": str(qty),
             "ORD_UNPR": str(price),
         }
-        r = self._requests.post(url, headers=self._headers(tr_id), json=body, timeout=10)
+        headers = self._headers(tr_id)
+        headers["hashkey"] = self._hashkey(body)  # KIS 주문은 hashkey 필요
+        r = self._requests.post(url, headers=headers, json=body, timeout=10)
         r.raise_for_status()
         return r.json()
+
+    def _hashkey(self, body: dict) -> str:
+        """주문 body의 hashkey 생성 (KIS 주문 무결성 헤더)."""
+        url = f"{self.cfg.base_url}/uapi/hashkey"
+        headers = {
+            "content-type": "application/json; charset=utf-8",
+            "appkey": self.cfg.app_key,
+            "appsecret": self.cfg.app_secret,
+        }
+        r = self._requests.post(url, headers=headers, json=body, timeout=10)
+        r.raise_for_status()
+        return r.json()["HASH"]

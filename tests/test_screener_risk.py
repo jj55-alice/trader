@@ -56,7 +56,9 @@ def test_screen_filters_cap_value_and_etf():
     assert res[0].market_cap == 2000.0
 
 
-def test_risk_exit_stop_and_take(tmp_path):
+def test_risk_exit_stop_and_take(tmp_path, monkeypatch):
+    import trader.live.paper_trader as pt
+    monkeypatch.setattr(pt, "TRADE_LOG_PATH", tmp_path / "trades.jsonl")  # 실로그 오염 방지
     params = StrategyParams(stop_loss_pct=0.03, take_profit_pct=0.05)
     # A: 진입 10000 → 현재 9600 (-4%) 손절 / B: 10000 → 10600 (+6%) 익절 /
     # C: 10000 → 9900 (-1%) 유지

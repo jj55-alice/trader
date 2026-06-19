@@ -122,7 +122,8 @@ class PaperTrader:
             qty = int(math.floor(alloc / d.price)) if d.price > 0 else 0
             if qty <= 0:
                 continue
-            self._order(w.code, qty, side="buy")
+            if not self._order(w.code, qty, side="buy"):
+                continue  # 주문 실패/거부 → 포지션 기록 안 함
             if not self.dry_run:  # dry-run은 부작용 없는 미리보기
                 self.store.open(w.code, trade_date, d.price, qty, name=w.name)
                 self._log_trade("buy", w.code, w.name, qty, d.price,
@@ -139,7 +140,8 @@ class PaperTrader:
             entry = date.fromisoformat(pos["entry_date"])
             if (trade_date - entry).days >= self.params.hold_days:
                 price = self._safe_price(code)
-                self._order(code, pos["qty"], side="sell")
+                if not self._order(code, pos["qty"], side="sell"):
+                    continue
                 if not self.dry_run:
                     self.store.close(code)
                     self._log_trade("sell", code, pos.get("name", code), pos["qty"],
@@ -172,7 +174,8 @@ class PaperTrader:
                 reason = f"트레일링 {price/hw-1:+.1%} (고점대비)"
 
             if reason:
-                self._order(code, pos["qty"], side="sell")
+                if not self._order(code, pos["qty"], side="sell"):
+                    continue
                 if not self.dry_run:
                     self.store.close(code)
                     self._log_trade("sell", code, pos.get("name", code), pos["qty"],
@@ -204,13 +207,18 @@ class PaperTrader:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
     # ---------------------------------------------------------------- 주문
-    def _order(self, code: str, qty: int, side: str) -> None:
+    def _order(self, code: str, qty: int, side: str) -> bool:
+        """주문 전송. 성공 여부 반환 (dry-run은 항상 True=미리보기)."""
         if self.dry_run:
             print(f"  [DRY-RUN] {side} {code} {qty}주 (주문 미전송)")
-            return
-        resp = self.client.place_order(code, qty, price=0, side=side)  # 시장가
-        rt = resp.get("rt_cd")
-        if rt != "0":
-            print(f"  ⚠️ 주문 실패 {code}: {resp.get('msg1')}")
-        else:
-            print(f"  주문 접수 {side} {code} {qty}주: {resp.get('msg1')}")
+            return True
+        try:
+            resp = self.client.place_order(code, qty, price=0, side=side)  # 시장가
+        except Exception as e:  # noqa: BLE001
+            print(f"  ⚠️ 주문 오류 {code}: {e}")
+            return False
+        if resp.get("rt_cd") != "0":
+            print(f"  ⚠️ 주문 거부 {code}: {resp.get('msg1')}")
+            return False
+        print(f"  ✅ 주문 접수 {side} {code} {qty}주: {resp.get('msg1')}")
+        return True

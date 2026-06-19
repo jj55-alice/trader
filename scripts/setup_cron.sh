@@ -24,19 +24,24 @@ current="$(crontab -l 2>/dev/null || true)"
 cleaned="$(printf '%s\n' "$current" | awk -v m="$MARKER" -v e="$END_MARKER" '
   $0==m{skip=1} !skip{print} $0==e{skip=0}')"
 
-if [ "${1:-}" = "--remove" ]; then
+case " $* " in *" --remove "*)
   printf '%s\n' "$cleaned" | crontab -
   echo "trader-cron 제거 완료."
-  exit 0
-fi
+  exit 0 ;;
+esac
+
+# --execute 면 실제 모의주문 전송, 없으면 dry-run(미리보기)
+EXEC=""
+MODE="dry-run(미리보기)"
+case " $* " in *" --execute "*) EXEC=" --execute"; MODE="실제 모의주문"; ;; esac
 
 block="$MARKER
 # 08:40 장 전 자동 스크리닝 → watchlist 생성
 40 8 * * 1-5 cd $REPO && $PY scripts/screen.py >> logs/screen.log 2>&1
-# 09:00~15:59 3분마다 실시간 손절/익절 점검 (dry-run)
-*/3 9-15 * * 1-5 cd $REPO && $PY scripts/paper_trade.py exit >> logs/exit.log 2>&1
-# 15:00 장 마감 직전 진입 판단 (dry-run)
-0 15 * * 1-5 cd $REPO && $PY scripts/paper_trade.py entry >> logs/entry.log 2>&1
+# 09:00~15:59 3분마다 실시간 손절/익절 점검 ($MODE)
+*/3 9-15 * * 1-5 cd $REPO && $PY scripts/paper_trade.py exit$EXEC >> logs/exit.log 2>&1
+# 15:00 장 마감 직전 진입 판단 ($MODE)
+0 15 * * 1-5 cd $REPO && $PY scripts/paper_trade.py entry$EXEC >> logs/entry.log 2>&1
 # 15:35 당일 분봉 적재 (백테스트 히스토리 누적)
 35 15 * * 1-5 cd $REPO && $PY scripts/record_today.py >> logs/record.log 2>&1
 $END_MARKER"
@@ -46,4 +51,4 @@ echo "trader-cron 등록 완료 (python: $PY):"
 echo "$block"
 echo
 echo "확인: crontab -l   |   제거: bash scripts/setup_cron.sh --remove"
-echo "※ 기본 dry-run. 실제 모의주문은 entry/exit 줄에 ' --execute' 추가 후 재실행."
+echo "※ 현재 모드: $MODE  (전환: --execute 붙여 재실행 / 빼고 재실행하면 dry-run)"
