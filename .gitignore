@@ -3,6 +3,8 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+# 로그
+logs/
 # 비밀값 / 실데이터
 .env
 config/settings.yaml
