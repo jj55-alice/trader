@@ -1,0 +1,212 @@
+"""모의투자(페이퍼) 트레이더.
+
+Rule 6대로 *장 마감 직전*(decision_time)에 1회 진입 판단한다. 그 시점까지의
+당일 분봉 + 직전일 이평선으로 DayData를 구성해 strategy.evaluate()를 그대로
+재사용한다. 진입은 모의 계좌 시장가 매수, 청산은 hold_days 뒤 시가(시장가).
+
+운영 흐름(스케줄러가 호출):
+  - 장중 ~15:00     : run_exit(today)   # 전일 진입분 청산
+  - 15:00 직전      : run_entry(today)  # 오늘 후보 평가 후 진입
+
+dry_run=True면 실제 주문 없이 의도만 로그로 남긴다. 실거래 전환은 KISClient를
+paper=False + allow_live=True 로 생성해야 하며, place_order 가드가 보호한다.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
+
+from trader.broker.kis import KISClient
+from trader.data.kis_loader import build_today_daydata, fetch_universe_info
+from trader.data.models import StockMeta
+from trader.data.recorder import save_day
+from trader.strategy.params import StrategyParams
+from trader.strategy.strategy import Decision, evaluate
+
+STATE_PATH = Path("data/positions.json")
+TRADE_LOG_PATH = Path("data/trades.jsonl")
+
+
+@dataclass
+class WatchItem:
+    code: str
+    name: str
+    float_ratio: float = 1.0  # 유통비율 (모르면 1.0 = 상장시총 그대로)
+
+
+class PositionStore:
+    """열린 포지션을 JSON으로 영속화."""
+
+    def __init__(self, path: Path = STATE_PATH) -> None:
+        self.path = path
+        self.positions: dict[str, dict] = {}
+        if path.exists():
+            self.positions = json.loads(path.read_text())
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(self.positions, ensure_ascii=False, indent=2))
+
+    def open(self, code, entry_date, entry_price, qty, name="") -> None:
+        self.positions[code] = {
+            "name": name,
+            "entry_date": entry_date.isoformat(),
+            "entry_price": entry_price,
+            "qty": qty,
+            "high_water": entry_price,
+        }
+        self.save()
+
+    def close(self, code) -> None:
+        self.positions.pop(code, None)
+        self.save()
+
+
+class PaperTrader:
+    def __init__(
+        self,
+        client: KISClient,
+        params: StrategyParams,
+        capital: float,
+        max_positions: int = 5,
+        dry_run: bool = True,
+        store: PositionStore | None = None,
+    ) -> None:
+        self.client = client
+        self.params = params
+        self.capital = capital
+        self.max_positions = max_positions
+        self.dry_run = dry_run
+        self.store = store or PositionStore()
+
+    # ---------------------------------------------------------------- 진입
+    def evaluate_watchlist(
+        self, watchlist: list[WatchItem], trade_date: date, record: bool = True
+    ) -> list[tuple[WatchItem, Decision]]:
+        """후보별로 유니버스 스크린 → DayData 구성 → 진입 판단."""
+        results: list[tuple[WatchItem, Decision]] = []
+        for w in watchlist:
+            mktcap, _ = fetch_universe_info(self.client, w.code)
+            float_cap = mktcap * w.float_ratio
+            meta = StockMeta(w.code, w.name, float_market_cap=float_cap)
+            day = build_today_daydata(self.client, meta, trade_date)
+            if record:
+                save_day(day)  # 분봉 히스토리 누적 (백테스트용)
+            results.append((w, evaluate(day, self.params)))
+        return results
+
+    def run_entry(self, watchlist: list[WatchItem], trade_date: date) -> list[str]:
+        """ENTER 신호 종목을 점수순으로 max_positions까지 모의 매수."""
+        evals = self.evaluate_watchlist(watchlist, trade_date)
+        for w, d in evals:
+            print(f"  [{w.code} {w.name}] {d}")
+
+        enters = sorted(
+            [(w, d) for w, d in evals if d.enter],
+            key=lambda x: x[1].score,
+            reverse=True,
+        )
+        slots = self.max_positions - len(self.store.positions)
+        enters = enters[: max(0, slots)]
+        if not enters:
+            print("진입 대상 없음.")
+            return []
+
+        alloc = self.capital / self.max_positions
+        bought: list[str] = []
+        for w, d in enters:
+            qty = int(math.floor(alloc / d.price)) if d.price > 0 else 0
+            if qty <= 0:
+                continue
+            self._order(w.code, qty, side="buy")
+            self.store.open(w.code, trade_date, d.price, qty, name=w.name)
+            self._log_trade("buy", w.code, w.name, qty, d.price, reason=f"score {d.score:+.2f}")
+            bought.append(w.code)
+            print(f"  매수: {w.code} {w.name} {qty}주 @ {d.price:.0f} (score {d.score:+.2f})")
+        return bought
+
+    # ---------------------------------------------------------------- 청산
+    def run_exit(self, trade_date: date) -> list[str]:
+        """보유기간(hold_days) 충족 포지션을 시장가 청산 (시가/현재가 기준)."""
+        sold: list[str] = []
+        for code, pos in list(self.store.positions.items()):
+            entry = date.fromisoformat(pos["entry_date"])
+            if (trade_date - entry).days >= self.params.hold_days:
+                price = self._safe_price(code)
+                self._order(code, pos["qty"], side="sell")
+                self.store.close(code)
+                self._log_trade("sell", code, pos.get("name", code), pos["qty"], price,
+                                 reason="보유기간 만료", entry_price=pos["entry_price"])
+                sold.append(code)
+                print(f"  매도: {code} {pos['qty']}주 (보유 {(trade_date-entry).days}일)")
+        if not sold:
+            print("보유기간 청산 대상 없음.")
+        return sold
+
+    def run_risk_exit(self) -> list[tuple[str, str]]:
+        """실시간 손절/익절/트레일링 청산. 장중 주기 실행(cron)용."""
+        sold: list[tuple[str, str]] = []
+        p = self.params
+        for code, pos in list(self.store.positions.items()):
+            price = self._safe_price(code)
+            if price <= 0:
+                continue
+            entry = pos["entry_price"]
+            ret = price / entry - 1.0
+            hw = max(pos.get("high_water", entry), price)
+            pos["high_water"] = hw  # 고점 갱신(트레일링용)
+
+            reason = None
+            if p.stop_loss_pct > 0 and ret <= -p.stop_loss_pct:
+                reason = f"손절 {ret:+.1%}"
+            elif p.take_profit_pct > 0 and ret >= p.take_profit_pct:
+                reason = f"익절 {ret:+.1%}"
+            elif p.trailing_pct > 0 and hw > entry and price <= hw * (1 - p.trailing_pct):
+                reason = f"트레일링 {price/hw-1:+.1%} (고점대비)"
+
+            if reason:
+                self._order(code, pos["qty"], side="sell")
+                self.store.close(code)
+                self._log_trade("sell", code, pos.get("name", code), pos["qty"], price,
+                                 reason=reason, entry_price=entry)
+                sold.append((code, reason))
+                print(f"  청산: {code} {pos['qty']}주 @ {price:.0f} — {reason}")
+            else:
+                self.store.save()  # high_water 영속화
+        if not sold:
+            print("리스크 청산 대상 없음.")
+        return sold
+
+    def _safe_price(self, code: str) -> float:
+        try:
+            return self.client.current_price(code)
+        except Exception:  # noqa: BLE001
+            return 0.0
+
+    def _log_trade(self, side, code, name, qty, price, reason="", entry_price=None):
+        rec = {
+            "ts": datetime.now().isoformat(timespec="seconds"),
+            "side": side, "code": code, "name": name, "qty": qty,
+            "price": price, "reason": reason, "dry_run": self.dry_run,
+        }
+        if entry_price and price:
+            rec["return"] = round(price / entry_price - 1.0, 4)
+        TRADE_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with TRADE_LOG_PATH.open("a") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    # ---------------------------------------------------------------- 주문
+    def _order(self, code: str, qty: int, side: str) -> None:
+        if self.dry_run:
+            print(f"  [DRY-RUN] {side} {code} {qty}주 (주문 미전송)")
+            return
+        resp = self.client.place_order(code, qty, price=0, side=side)  # 시장가
+        rt = resp.get("rt_cd")
+        if rt != "0":
+            print(f"  ⚠️ 주문 실패 {code}: {resp.get('msg1')}")
+        else:
+            print(f"  주문 접수 {side} {code} {qty}주: {resp.get('msg1')}")

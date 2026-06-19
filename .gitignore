@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+# 비밀값 / 실데이터
+.env
+config/settings.yaml
+data/
+*.parquet
+*.csv

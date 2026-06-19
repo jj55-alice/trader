@@ -1,0 +1,117 @@
+"""전략 규칙 단위 테스트. 각 규칙이 의도대로 발화하는지 검증한다.
+
+실행:  pytest -q   또는   python -m pytest tests/
+"""
+
+from __future__ import annotations
+
+import sys
+from datetime import date, datetime, time, timedelta
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from trader.backtest.sample_data import _lerp_path
+from trader.data.models import DailyContext, DayData, MinuteBar, StockMeta
+from trader.strategy.params import StrategyParams
+from trader.strategy.strategy import evaluate
+
+PARAMS = StrategyParams()
+OPEN = 10000.0
+
+
+def _bars(path: list[float], total_value: float = 800.0) -> list[MinuteBar]:
+    """시가대비 배수 경로(분당)를 분봉으로 변환. 09:00부터 1분 간격, 첫 시가 고정."""
+    n = len(path)
+    per = total_value / n
+    start = datetime.combine(date(2025, 1, 6), time(9, 0))
+    bars = []
+    prev = OPEN
+    for i, mlt in enumerate(path):
+        c = OPEN * mlt
+        o = OPEN if i == 0 else prev
+        hi = max(o, c) * 1.0005
+        lo = min(o, c) * 0.9995
+        bars.append(MinuteBar(start + timedelta(minutes=i), o, hi, lo, c, 100, per))
+        prev = c
+    return bars
+
+
+def _daily(reverse: bool = False) -> DailyContext:
+    if reverse:
+        return DailyContext(date(2025, 1, 6), OPEN, OPEN * 0.97, OPEN, OPEN * 1.04)
+    return DailyContext(date(2025, 1, 6), OPEN, OPEN * 1.02, OPEN, OPEN * 0.97)
+
+
+def _day(path: list[float], cap: float = 2000.0, reverse: bool = False,
+         total_value: float = 800.0) -> DayData:
+    meta = StockMeta("900001", "테스트", float_market_cap=cap)
+    return DayData(meta, date(2025, 1, 6), _bars(path, total_value), _daily(reverse))
+
+
+def _full_session(waypoints: list[tuple[float, float]]) -> list[float]:
+    """(x위치 0~1, 시가대비 배수) 웨이포인트를 390분으로 보간. x<=0.077=장 초반 30분."""
+    return _lerp_path(waypoints, 390)
+
+
+# 공통: 장 초반(0.05)에 +2% 스파이크를 넣어 Rule 1(변동성) 통과시킨다.
+BREAK_RECOVER = [(0, 1.0), (0.05, 1.02), (0.1, 0.99), (0.3, 0.97), (0.6, 1.005), (1.0, 1.02)]
+
+
+def test_break_recover_enters_with_seak_signal():
+    # 시가 깼다가(0.97) 종가 시가 위로 재돌파(1.02) → Rule 4 진입
+    day = _day(_full_session(BREAK_RECOVER))
+    d = evaluate(day, PARAMS)
+    assert d.enter is True
+    assert d.score >= PARAMS.score_recover_after_break
+    assert any("세력 개입" in r for r in d.reasons)
+
+
+def test_hold_above_enters_with_dip_hold():
+    # 상승(1.025) 후 눌림이지만 시가 위 지지(1.004) → Rule 3 진입
+    day = _day(_full_session(
+        [(0, 1.0), (0.05, 1.025), (0.1, 1.006), (0.4, 1.004), (0.7, 1.015), (1.0, 1.03)]))
+    d = evaluate(day, PARAMS)
+    assert d.enter is True
+    assert any("2차 슈팅" in r for r in d.reasons)
+
+
+def test_rise_then_break_below_is_blocked():
+    # 상승(1.03) 후 시가 이탈하여 종가 하회(0.97) → Rule 2 진입 금지
+    day = _day(_full_session(
+        [(0, 1.0), (0.05, 1.03), (0.2, 1.02), (0.5, 1.0), (0.7, 0.985), (1.0, 0.97)]))
+    d = evaluate(day, PARAMS)
+    assert d.enter is False
+    assert any("Rule 2" in r for r in d.reasons)
+
+
+def test_flat_first30_is_dropped():
+    # 종일 거의 무변동 → 30분 변동성 미달, Rule 1 탈락
+    day = _day(_full_session([(0, 1.0), (0.5, 1.001), (1.0, 1.002)]))
+    d = evaluate(day, PARAMS)
+    assert d.enter is False
+    assert any("변동성 부족" in r for r in d.reasons)
+
+
+def test_reverse_arrangement_is_blocked():
+    # 장중 흐름은 좋아도 일봉 역배열이면 Rule 8 차단
+    day = _day(_full_session(BREAK_RECOVER), reverse=True)
+    d = evaluate(day, PARAMS)
+    assert d.enter is False
+    assert any("역배열" in r for r in d.reasons)
+
+
+def test_universe_cap_out_of_range_is_blocked():
+    # 유통시총 5000억 → 허용 1000~3000억 밖, Rule 7 차단
+    day = _day(_full_session(BREAK_RECOVER), cap=5000.0)
+    d = evaluate(day, PARAMS)
+    assert d.enter is False
+    assert any("유통시총" in r for r in d.reasons)
+
+
+def test_universe_low_trading_value_is_blocked():
+    # 누적 거래대금 300억 → 500억 미만, Rule 7 차단
+    day = _day(_full_session(BREAK_RECOVER), total_value=300.0)
+    d = evaluate(day, PARAMS)
+    assert d.enter is False
+    assert any("거래대금 부족" in r for r in d.reasons)

@@ -1,0 +1,75 @@
+"""스크리너 필터 + 실시간 손절/익절 로직 테스트 (가짜 클라이언트, 오프라인)."""
+
+from __future__ import annotations
+
+import sys
+from datetime import date
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from trader.live.paper_trader import PaperTrader, PositionStore, WatchItem
+from trader.strategy.params import StrategyParams
+from trader.universe.screener import screen
+
+
+class FakeClient:
+    def __init__(self, rank_rows=None, prices=None):
+        self._rank = rank_rows or []
+        self._prices = prices or {}
+        self.orders = []
+
+    def volume_rank(self, blng_cls_code="3"):
+        return self._rank
+
+    def current_price(self, code):
+        return self._prices.get(code, 0.0)
+
+    def place_order(self, code, qty, price=0, side="buy"):
+        self.orders.append((side, code, qty))
+        return {"rt_cd": "0", "msg1": "OK"}
+
+
+def _row(code, name, price, shares, value_won):
+    return {
+        "mksc_shrn_iscd": code, "hts_kor_isnm": name,
+        "stck_prpr": str(price), "lstn_stcn": str(shares),
+        "acml_tr_pbmn": str(value_won),
+    }
+
+
+def test_screen_filters_cap_value_and_etf():
+    rows = [
+        # 통과: 거래대금 600억, 시총 2000억
+        _row("100000", "굿미드캡", 10000, 20_000_000, int(600e8)),
+        # 탈락: 시총 5000억 (범위 밖)
+        _row("100001", "대형주", 10000, 50_000_000, int(900e8)),
+        # 탈락: 거래대금 300억 (<500)
+        _row("100002", "저거래", 10000, 20_000_000, int(300e8)),
+        # 탈락: ETF (이름 제외)
+        _row("122630", "KODEX 레버리지", 10000, 20_000_000, int(900e8)),
+    ]
+    res = screen(FakeClient(rank_rows=rows), StrategyParams(), rankings=("3",))
+    codes = {r.code for r in res}
+    assert codes == {"100000"}
+    assert res[0].trading_value == 600.0
+    assert res[0].market_cap == 2000.0
+
+
+def test_risk_exit_stop_and_take(tmp_path):
+    params = StrategyParams(stop_loss_pct=0.03, take_profit_pct=0.05)
+    # A: 진입 10000 → 현재 9600 (-4%) 손절 / B: 10000 → 10600 (+6%) 익절 /
+    # C: 10000 → 9900 (-1%) 유지
+    client = FakeClient(prices={"A": 9600, "B": 10600, "C": 9900})
+    store = PositionStore(path=tmp_path / "pos.json")
+    store.open("A", date(2025, 1, 6), 10000, 10, name="A")
+    store.open("B", date(2025, 1, 6), 10000, 10, name="B")
+    store.open("C", date(2025, 1, 6), 10000, 10, name="C")
+
+    trader = PaperTrader(client, params, capital=1_000_000, dry_run=False, store=store)
+    # 체결 로그가 tmp 밖에 쓰이지 않도록: 로그 경로는 기본값이지만 테스트는 결과만 검증
+    sold = dict(trader.run_risk_exit())
+    assert "손절" in sold["A"]
+    assert "익절" in sold["B"]
+    assert "C" not in sold
+    assert set(store.positions) == {"C"}  # A,B 청산됨

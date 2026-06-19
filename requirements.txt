@@ -1,0 +1,5 @@
+# 백테스트 코어는 표준 라이브러리만으로 동작한다.
+# 아래는 테스트 및 (추후) KIS 실시간/모의투자 연동용.
+pytest>=8.0
+requests>=2.31   # KIS REST 연동 (백테스트엔 불필요)
+PyYAML>=6.0      # config/settings.yaml 로드

@@ -1,0 +1,44 @@
+# 이 파일을 settings.yaml 로 복사한 뒤 실제 값으로 채우세요.
+# settings.yaml 은 .gitignore 에 의해 커밋되지 않습니다. (비밀값 보호)
+
+kis:
+  app_key: "YOUR_APP_KEY"
+  app_secret: "YOUR_APP_SECRET"
+  account_no: "12345678"   # 계좌번호 앞 8자리
+  account_prod: "01"
+  paper: true              # true=모의투자, false=실거래
+
+strategy:
+  # Rule 7 유니버스
+  min_trading_value: 500     # 억원
+  min_float_cap: 1000        # 억원
+  max_float_cap: 3000        # 억원
+  # Rule 1 변동성
+  first30_minutes: 30
+  min_first30_volatility: 0.015
+  # 시가 상태 판정
+  rise_threshold: 0.005
+  hold_band: 0.003
+  # Rule 6 진입 시각
+  decision_time: "15:00"
+  # Rule 8
+  block_on_reverse_arrangement: true
+  # 매매
+  hold_days: 1
+  # 실시간 리스크 청산 (0이면 비활성)
+  stop_loss_pct: 0.03      # 손절 -3%
+  take_profit_pct: 0.05    # 익절 +5%
+  trailing_pct: 0.0        # 트레일링 스탑 (고점 대비)
+
+trading:
+  capital: 10000000       # 운용 자금(원)
+  max_positions: 5        # 동시 보유 최대 종목 수
+
+# 사전 선별한 모니터링 종목. float_ratio=유통비율(모르면 1.0 = 상장시총 그대로 사용).
+watchlist:
+  - code: "005930"
+    name: "삼성전자"
+    float_ratio: 0.75
+  - code: "035720"
+    name: "카카오"
+    float_ratio: 0.80

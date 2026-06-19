@@ -1,0 +1,205 @@
+"""한국투자증권(KIS) Open API 클라이언트 (스캐폴드).
+
+백테스트 단계에서는 사용하지 않는다. 모의투자/실거래로 넘어갈 때 이 클라이언트로
+실시간 시세 조회·주문을 수행한다. 전략 로직(strategy.evaluate)은 그대로 재사용하고,
+여기서 분봉을 받아 IntradayState에 흘려 넣으면 된다.
+
+문서: https://apiportal.koreainvestment.com
+주의:
+  - 실거래 주문(`place_order`)은 기본적으로 잠겨 있다. 모의투자에서 충분히
+    검증한 뒤 `allow_live=True`로 명시적으로 열어야 한다.
+  - appkey/secret 등 비밀값은 환경변수 또는 config/settings.yaml(.gitignore)에서
+    읽는다. 절대 소스에 하드코딩하지 않는다.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+
+REAL_BASE = "https://openapi.koreainvestment.com:9443"
+PAPER_BASE = "https://openapivts.koreainvestment.com:29443"
+
+
+@dataclass
+class KISConfig:
+    app_key: str
+    app_secret: str
+    account_no: str  # 계좌번호 (앞 8자리)
+    account_prod: str = "01"  # 상품코드 (보통 "01")
+    paper: bool = True  # True면 모의투자 도메인 사용
+
+    @property
+    def base_url(self) -> str:
+        return PAPER_BASE if self.paper else REAL_BASE
+
+
+class KISClient:
+    def __init__(self, cfg: KISConfig, allow_live: bool = False) -> None:
+        self.cfg = cfg
+        self.allow_live = allow_live
+        self._token: str | None = None
+        try:
+            import requests  # 지연 임포트: 백테스트만 쓸 땐 불필요
+        except ImportError as e:  # pragma: no cover
+            raise ImportError(
+                "KIS 실거래/모의투자에는 requests가 필요합니다: pip install requests"
+            ) from e
+        self._requests = requests
+
+    # ------------------------------------------------------------------
+    def issue_token(self) -> str:
+        """접근토큰 발급 (유효기간 내 재사용 권장)."""
+        url = f"{self.cfg.base_url}/oauth2/tokenP"
+        body = {
+            "grant_type": "client_credentials",
+            "appkey": self.cfg.app_key,
+            "appsecret": self.cfg.app_secret,
+        }
+        r = self._requests.post(url, json=body, timeout=10)
+        r.raise_for_status()
+        self._token = r.json()["access_token"]
+        return self._token
+
+    def _headers(self, tr_id: str) -> dict[str, str]:
+        if self._token is None:
+            self.issue_token()
+        return {
+            "content-type": "application/json; charset=utf-8",
+            "authorization": f"Bearer {self._token}",
+            "appkey": self.cfg.app_key,
+            "appsecret": self.cfg.app_secret,
+            "tr_id": tr_id,
+        }
+
+    # ------------------------------------------------------------------
+    def _get(
+        self, path: str, tr_id: str, params: dict, retries: int = 3
+    ) -> dict:
+        """조회용 GET (멱등). 일시적 5xx/타임아웃은 짧은 백오프로 재시도.
+
+        모의투자(VTS) 도메인이 간헐적으로 500을 내는 경우가 있어 안정화를 위함.
+        """
+        url = f"{self.cfg.base_url}{path}"
+        last: Exception | None = None
+        for i in range(retries):
+            try:
+                r = self._requests.get(
+                    url, headers=self._headers(tr_id), params=params, timeout=10
+                )
+                r.raise_for_status()
+                return r.json()
+            except Exception as e:  # noqa: BLE001
+                last = e
+                time.sleep(0.4 * (i + 1))
+        raise last  # type: ignore[misc]
+
+    def current_price(self, code: str) -> float:
+        """현재가 조회 (FHKST01010100)."""
+        return float(self.price_detail(code)["stck_prpr"])
+
+    def price_detail(self, code: str) -> dict:
+        """현재가 상세 (FHKST01010100 output). 시가총액(hts_avls, 억원),
+        누적거래대금(acml_tr_pbmn, 원), 현재가(stck_prpr) 등 포함."""
+        data = self._get(
+            "/uapi/domestic-stock/v1/quotations/inquire-price",
+            "FHKST01010100",
+            {"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": code},
+        )
+        return data["output"]
+
+    def daily_chart(
+        self, code: str, start_date: str, end_date: str, adjusted: bool = True
+    ) -> list[dict]:
+        """기간별 일봉 (FHKST03010100). YYYYMMDD. 호출당 최대 100건, output2 반환."""
+        data = self._get(
+            "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice",
+            "FHKST03010100",
+            {
+                "FID_COND_MRKT_DIV_CODE": "J",
+                "FID_INPUT_ISCD": code,
+                "FID_INPUT_DATE_1": start_date,
+                "FID_INPUT_DATE_2": end_date,
+                "FID_PERIOD_DIV_CODE": "D",
+                "FID_ORG_ADJ_PRC": "0" if adjusted else "1",  # 0=수정주가, 1=원주가
+            },
+        )
+        return data.get("output2", []) or []
+
+    def minute_chart(self, code: str, to_time: str = "153000") -> list[dict]:
+        """당일 분봉 (FHKST03010200). to_time(HHMMSS) 기준 과거로 최대 30건.
+
+        주의: 당일 데이터만 제공. 전체 장(09:00~)을 얻으려면 to_time을 줄여가며
+        반복 호출해야 한다 (kis_loader.assemble_today_minutes 참고).
+        """
+        data = self._get(
+            "/uapi/domestic-stock/v1/quotations/inquire-time-itemchartprice",
+            "FHKST03010200",
+            {
+                "FID_ETC_CLS_CODE": "",
+                "FID_COND_MRKT_DIV_CODE": "J",
+                "FID_INPUT_ISCD": code,
+                "FID_INPUT_HOUR_1": to_time,
+                "FID_PW_DATA_INCU_YN": "Y",
+            },
+        )
+        return data.get("output2", []) or []
+
+    def volume_rank(self, blng_cls_code: str = "3") -> list[dict]:
+        """거래 순위 (FHPST01710000). 약 30건 반환.
+
+        blng_cls_code: 0=평균거래량 1=거래증가율 2=평균거래회전율
+                       3=거래금액순 4=평균거래금액회전율
+        주의: 일부 순위 API는 모의투자 도메인에서 미지원일 수 있다.
+        """
+        params = {
+            "FID_COND_MRKT_DIV_CODE": "J",
+            "FID_COND_SCR_DIV_CODE": "20171",
+            "FID_INPUT_ISCD": "0000",  # 0000=전체
+            "FID_DIV_CLS_CODE": "0",  # 0=전체
+            "FID_BLNG_CLS_CODE": blng_cls_code,
+            "FID_TRGT_CLS_CODE": "111111111",
+            "FID_TRGT_EXLS_CLS_CODE": "000000",
+            "FID_INPUT_PRICE_1": "",
+            "FID_INPUT_PRICE_2": "",
+            "FID_VOL_CNT": "",
+            "FID_INPUT_DATE_1": "",
+        }
+        data = self._get(
+            "/uapi/domestic-stock/v1/quotations/volume-rank", "FHPST01710000", params
+        )
+        return data.get("output", []) or []
+
+    # ------------------------------------------------------------------
+    def place_order(
+        self, code: str, qty: int, price: int = 0, side: str = "buy"
+    ) -> dict:
+        """현금 주문 (시장가는 price=0 + 주문구분 코드로 처리).
+
+        실거래 주문은 allow_live 가드로 보호된다. price>0이면 지정가.
+        """
+        if not self.cfg.paper and not self.allow_live:
+            raise PermissionError(
+                "실거래 주문이 잠겨 있습니다. 모의투자 검증 후 allow_live=True로 여세요."
+            )
+        # tr_id: 실거래 매수 TTTC0802U / 매도 TTTC0801U,
+        #        모의투자 매수 VTTC0802U / 매도 VTTC0801U
+        if side == "buy":
+            tr_id = "VTTC0802U" if self.cfg.paper else "TTTC0802U"
+        elif side == "sell":
+            tr_id = "VTTC0801U" if self.cfg.paper else "TTTC0801U"
+        else:
+            raise ValueError("side must be 'buy' or 'sell'")
+
+        url = f"{self.cfg.base_url}/uapi/domestic-stock/v1/trading/order-cash"
+        body = {
+            "CANO": self.cfg.account_no,
+            "ACNT_PRDT_CD": self.cfg.account_prod,
+            "PDNO": code,
+            "ORD_DVSN": "01" if price == 0 else "00",  # 01=시장가, 00=지정가
+            "ORD_QTY": str(qty),
+            "ORD_UNPR": str(price),
+        }
+        r = self._requests.post(url, headers=self._headers(tr_id), json=body, timeout=10)
+        r.raise_for_status()
+        return r.json()

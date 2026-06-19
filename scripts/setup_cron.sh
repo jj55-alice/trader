@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# 일일 자동매매 워크플로우를 crontab 에 등록 (멱등 — 재실행해도 중복 안 됨).
+#
+#   bash scripts/setup_cron.sh           # 등록/갱신
+#   bash scripts/setup_cron.sh --remove  # 제거
+#
+# 주의:
+#   - cron 은 이 머신의 로컬 시간대로 동작한다. KST(한국시간) 환경이어야 한다.
+#   - 기본은 dry-run(주문 미전송). 실제 모의주문을 내려면 아래 ENTRY/EXIT 줄에
+#     ' --execute' 를 추가하도록 이 스크립트를 수정한 뒤 재실행하라.
+
+set -euo pipefail
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+MARKER="# === trader-cron ==="
+END_MARKER="# === end trader-cron ==="
+
+# 파이썬: .venv 우선
+if [ -x "$REPO/.venv/bin/python3" ]; then PY="$REPO/.venv/bin/python3"; else PY="$(command -v python3)"; fi
+
+mkdir -p "$REPO/logs"
+
+# 기존 블록 제거
+current="$(crontab -l 2>/dev/null || true)"
+cleaned="$(printf '%s\n' "$current" | awk -v m="$MARKER" -v e="$END_MARKER" '
+  $0==m{skip=1} !skip{print} $0==e{skip=0}')"
+
+if [ "${1:-}" = "--remove" ]; then
+  printf '%s\n' "$cleaned" | crontab -
+  echo "trader-cron 제거 완료."
+  exit 0
+fi
+
+block="$MARKER
+# 08:40 장 전 자동 스크리닝 → watchlist 생성
+40 8 * * 1-5 cd $REPO && $PY scripts/screen.py >> logs/screen.log 2>&1
+# 09:00~15:59 3분마다 실시간 손절/익절 점검 (dry-run)
+*/3 9-15 * * 1-5 cd $REPO && $PY scripts/paper_trade.py exit >> logs/exit.log 2>&1
+# 15:00 장 마감 직전 진입 판단 (dry-run)
+0 15 * * 1-5 cd $REPO && $PY scripts/paper_trade.py entry >> logs/entry.log 2>&1
+# 15:35 당일 분봉 적재 (백테스트 히스토리 누적)
+35 15 * * 1-5 cd $REPO && $PY scripts/record_today.py >> logs/record.log 2>&1
+$END_MARKER"
+
+printf '%s\n%s\n' "$cleaned" "$block" | crontab -
+echo "trader-cron 등록 완료 (python: $PY):"
+echo "$block"
+echo
+echo "확인: crontab -l   |   제거: bash scripts/setup_cron.sh --remove"
+echo "※ 기본 dry-run. 실제 모의주문은 entry/exit 줄에 ' --execute' 추가 후 재실행."
