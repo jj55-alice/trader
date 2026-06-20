@@ -48,17 +48,72 @@ class KISClient:
         self._requests = requests
 
     # ------------------------------------------------------------------
+    def _token_cache_path(self) -> "Path":
+        from pathlib import Path
+
+        tag = "paper" if self.cfg.paper else "real"
+        return Path("data") / f".kis_token_{tag}.json"
+
     def issue_token(self) -> str:
-        """접근토큰 발급 (유효기간 내 재사용 권장)."""
+        """접근토큰 발급. 디스크 캐시를 재사용한다.
+
+        KIS는 토큰 발급을 분당 1회로 제한하고 토큰은 ~24h 유효하므로, 여러 단명
+        프로세스(cron 등)가 캐시된 토큰을 공유해 재발급을 피한다. 발급이 한도(403)에
+        걸려도 캐시에 (만료 전) 토큰이 있으면 그대로 쓴다.
+        """
+        import json
+        import os
+        import time
+
+        cache = self._token_cache_path()
+        if cache.exists():
+            try:
+                d = json.loads(cache.read_text())
+                if (
+                    d.get("app_key") == self.cfg.app_key
+                    and time.time() < float(d.get("expires_at", 0)) - 600
+                ):
+                    self._token = d["access_token"]
+                    return self._token
+            except Exception:  # noqa: BLE001
+                pass
+
         url = f"{self.cfg.base_url}/oauth2/tokenP"
         body = {
             "grant_type": "client_credentials",
             "appkey": self.cfg.app_key,
             "appsecret": self.cfg.app_secret,
         }
-        r = self._requests.post(url, json=body, timeout=10)
-        r.raise_for_status()
-        self._token = r.json()["access_token"]
+        try:
+            r = self._requests.post(url, json=body, timeout=10)
+            r.raise_for_status()
+        except Exception:  # noqa: BLE001 — 발급 한도(403) 등: 만료 전 캐시라도 사용
+            if cache.exists():
+                d = json.loads(cache.read_text())
+                if d.get("app_key") == self.cfg.app_key and time.time() < float(
+                    d.get("expires_at", 0)
+                ):
+                    self._token = d["access_token"]
+                    return self._token
+            raise
+
+        j = r.json()
+        self._token = j["access_token"]
+        expires_at = time.time() + int(j.get("expires_in", 86400))
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(
+            json.dumps(
+                {
+                    "app_key": self.cfg.app_key,
+                    "access_token": self._token,
+                    "expires_at": expires_at,
+                }
+            )
+        )
+        try:
+            os.chmod(cache, 0o600)  # 토큰 파일 권한 제한
+        except OSError:
+            pass
         return self._token
 
     def _headers(self, tr_id: str) -> dict[str, str]:

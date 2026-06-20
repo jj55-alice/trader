@@ -23,16 +23,19 @@ from trader.backtest import metrics
 from trader.backtest.daily_backtest import run_daily_backtest
 from trader.broker.kis import KISClient
 from trader.data.kis_loader import contexts_from_daily, fetch_daily_series
+from trader.universe.screener import _is_excluded
 
 
 def _pool_codes(client: KISClient, limit: int) -> list[tuple[str, str]]:
+    # 5가지 랭킹(평균거래량/거래증가율/회전율/거래금액/거래금액회전율) 전부 모아 풀 확대
     seen: dict[str, str] = {}
-    for blng in ("3", "4"):
+    for blng in ("0", "1", "2", "3", "4"):
         try:
             for r in client.volume_rank(blng):
                 code = r.get("mksc_shrn_iscd")
-                if code and code not in seen:
-                    seen[code] = r.get("hts_kor_isnm", code)
+                name = r.get("hts_kor_isnm", code or "")
+                if code and code not in seen and not _is_excluded(name):
+                    seen[code] = name  # ETF/ETN/리츠 제외 (개별주만)
         except Exception as e:  # noqa: BLE001
             print(f"  ⚠️ 랭킹({blng}) 실패: {e}")
     return list(seen.items())[:limit]
@@ -41,8 +44,9 @@ def _pool_codes(client: KISClient, limit: int) -> list[tuple[str, str]]:
 def main() -> None:
     ap = argparse.ArgumentParser(description="실데이터 일봉 근사 백테스트")
     ap.add_argument("--codes", help="쉼표구분 종목코드 (지정 시 랭킹 대신 사용)")
-    ap.add_argument("--max", type=int, default=40, help="랭킹 풀 최대 종목 수")
+    ap.add_argument("--max", type=int, default=120, help="랭킹 풀 최대 종목 수")
     ap.add_argument("--trades", type=int, default=12)
+    ap.add_argument("--sweep", action="store_true", help="파라미터 민감도 비교표 출력")
     args = ap.parse_args()
 
     cfg = config.load_kis_config()
@@ -96,6 +100,23 @@ def main() -> None:
         for t in top[: args.trades // 2] + top[-(args.trades // 2):]:
             print(f"  {t.entry_date} {t.name[:10]:<10} score={t.score:+.2f} "
                   f"{t.entry_price:,.0f}→{t.exit_price:,.0f} net={t.net_return:+.2%}")
+
+    if args.sweep:
+        import dataclasses
+        print("\n=== 파라미터 민감도 (같은 데이터, 임계값만 변경) ===")
+        print(f"{'설정':<40} {'거래':>4} {'승률':>6} {'복리':>8} {'PF':>5}")
+        print("-" * 66)
+        variants = []
+        for hd in (1, 2):
+            for vol in (0.01, 0.02, 0.03):
+                variants.append({"hold_days": hd, "min_first30_volatility": vol})
+        for ov in variants:
+            p = dataclasses.replace(params, **ov)
+            m = metrics.compute(run_daily_backtest(data, p))
+            label = f"hold_days={ov['hold_days']}, vol≥{ov['min_first30_volatility']:.0%}"
+            pf = "inf" if m.profit_factor == float("inf") else f"{m.profit_factor:.2f}"
+            print(f"{label:<40} {m.n_trades:>4} {m.win_rate:>6.1%} "
+                  f"{m.total_return_compound:>+8.1%} {pf:>5}")
 
 
 if __name__ == "__main__":
