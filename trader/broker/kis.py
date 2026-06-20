@@ -74,7 +74,8 @@ class KISClient:
 
     # ------------------------------------------------------------------
     def _get(
-        self, path: str, tr_id: str, params: dict, retries: int = 3
+        self, path: str, tr_id: str, params: dict, retries: int = 3,
+        extra_headers: dict | None = None,
     ) -> dict:
         """조회용 GET (멱등). 일시적 5xx/타임아웃은 짧은 백오프로 재시도.
 
@@ -84,9 +85,10 @@ class KISClient:
         last: Exception | None = None
         for i in range(retries):
             try:
-                r = self._requests.get(
-                    url, headers=self._headers(tr_id), params=params, timeout=10
-                )
+                headers = self._headers(tr_id)
+                if extra_headers:
+                    headers.update(extra_headers)
+                r = self._requests.get(url, headers=headers, params=params, timeout=10)
                 r.raise_for_status()
                 return r.json()
             except Exception as e:  # noqa: BLE001
@@ -220,3 +222,68 @@ class KISClient:
         r = self._requests.post(url, headers=headers, json=body, timeout=10)
         r.raise_for_status()
         return r.json()["HASH"]
+
+    # ------------------------------------------------------------------
+    def daily_ccld(self, start_date: str, end_date: str) -> list[dict]:
+        """주식일별주문체결조회 (당일 주문/체결 내역). output1 리스트 반환.
+
+        tr_id: 실전 TTTC0081R / 모의 VTTC0081R (3개월 이내).
+        """
+        tr_id = "VTTC0081R" if self.cfg.paper else "TTTC0081R"
+        data = self._get(
+            "/uapi/domestic-stock/v1/trading/inquire-daily-ccld",
+            tr_id,
+            {
+                "CANO": self.cfg.account_no,
+                "ACNT_PRDT_CD": self.cfg.account_prod,
+                "INQR_STRT_DT": start_date,
+                "INQR_END_DT": end_date,
+                "SLL_BUY_DVSN_CD": "00",  # 전체
+                "INQR_DVSN": "00",  # 역순
+                "PDNO": "",
+                "CCLD_DVSN": "00",  # 전체
+                "ORD_GNO_BRNO": "",
+                "ODNO": "",
+                "INQR_DVSN_3": "00",
+                "INQR_DVSN_1": "",
+                "CTX_AREA_FK100": "",
+                "CTX_AREA_NK100": "",
+            },
+            extra_headers={"custtype": "P"},
+        )
+        return data.get("output1", []) or []
+
+    def order_fill(
+        self, odno: str, code: str | None = None, retries: int = 4
+    ) -> tuple[int, float]:
+        """주문번호(odno)의 (체결수량, 체결평균가) 조회. 미체결이면 (0, 0.0).
+
+        체결 반영에 약간 지연이 있을 수 있어 짧게 재시도한다.
+        체결평균가는 avg_prvs 우선, 없으면 총체결금액/총체결수량으로 보정.
+        """
+        from datetime import date as _date
+
+        if not odno:
+            return 0, 0.0
+        today = _date.today().strftime("%Y%m%d")
+        target = odno.lstrip("0")
+        for i in range(retries):
+            try:
+                rows = self.daily_ccld(today, today)
+            except Exception:  # noqa: BLE001
+                rows = []
+            for r in rows:
+                if str(r.get("odno", "")).lstrip("0") != target:
+                    continue
+                if code and str(r.get("pdno", "")).lstrip("0") != code.lstrip("0"):
+                    continue
+                qty = int(float(r.get("tot_ccld_qty", 0) or 0))
+                if qty <= 0:
+                    break  # 아직 미체결 → 재시도
+                avg = float(r.get("avg_prvs", 0) or 0)
+                if avg <= 0:
+                    amt = float(r.get("tot_ccld_amt", 0) or 0)
+                    avg = amt / qty if qty else 0.0
+                return qty, avg
+            time.sleep(0.6 * (i + 1))
+        return 0, 0.0

@@ -145,14 +145,18 @@ class PaperTrader:
             qty = int(math.floor(alloc / d.price)) if d.price > 0 else 0
             if qty <= 0:
                 continue
-            if not self._order(w.code, qty, side="buy"):
+            ok, odno = self._order(w.code, qty, side="buy")
+            if not ok:
                 continue  # 주문 실패/거부 → 포지션 기록 안 함
+            # 실제 체결가/수량으로 기록 (시장가라 주문가와 다를 수 있음)
+            fill_price, fill_qty = self._resolve_fill(odno, w.code, d.price, qty)
             if not self.dry_run:  # dry-run은 부작용 없는 미리보기
-                self.store.open(w.code, trade_date, d.price, qty, name=w.name)
-                self._log_trade("buy", w.code, w.name, qty, d.price,
+                self.store.open(w.code, trade_date, fill_price, fill_qty, name=w.name)
+                self._log_trade("buy", w.code, w.name, fill_qty, fill_price,
                                 reason=f"score {d.score:+.2f}")
             bought.append(w.code)
-            print(f"  매수: {w.code} {w.name} {qty}주 @ {d.price:.0f} (score {d.score:+.2f})")
+            print(f"  매수: {w.code} {w.name} {fill_qty}주 @ {fill_price:,.0f} "
+                  f"(score {d.score:+.2f})")
         return bought
 
     # ---------------------------------------------------------------- 청산
@@ -163,15 +167,19 @@ class PaperTrader:
             entry = date.fromisoformat(pos["entry_date"])
             held_sessions = _sessions_between(entry, trade_date)
             if held_sessions >= self.params.hold_days:
-                price = self._safe_price(code)
-                if not self._order(code, pos["qty"], side="sell"):
+                ref = self._safe_price(code)
+                ok, odno = self._order(code, pos["qty"], side="sell")
+                if not ok:
                     continue
+                fill_price, _ = self._resolve_fill(odno, code, ref, pos["qty"])
                 if not self.dry_run:
                     self.store.close(code)
                     self._log_trade("sell", code, pos.get("name", code), pos["qty"],
-                                    price, reason="보유기간 만료", entry_price=pos["entry_price"])
+                                    fill_price, reason="보유기간 만료",
+                                    entry_price=pos["entry_price"])
                 sold.append(code)
-                print(f"  매도: {code} {pos['qty']}주 (보유 {held_sessions}영업일)")
+                print(f"  매도: {code} {pos['qty']}주 @ {fill_price:,.0f} "
+                      f"(보유 {held_sessions}영업일)")
         if not sold:
             print("보유기간 청산 대상 없음.")
         return sold
@@ -198,14 +206,16 @@ class PaperTrader:
                 reason = f"트레일링 {price/hw-1:+.1%} (고점대비)"
 
             if reason:
-                if not self._order(code, pos["qty"], side="sell"):
+                ok, odno = self._order(code, pos["qty"], side="sell")
+                if not ok:
                     continue
+                fill_price, _ = self._resolve_fill(odno, code, price, pos["qty"])
                 if not self.dry_run:
                     self.store.close(code)
                     self._log_trade("sell", code, pos.get("name", code), pos["qty"],
-                                    price, reason=reason, entry_price=entry)
+                                    fill_price, reason=reason, entry_price=entry)
                 sold.append((code, reason))
-                print(f"  청산: {code} {pos['qty']}주 @ {price:.0f} — {reason}")
+                print(f"  청산: {code} {pos['qty']}주 @ {fill_price:,.0f} — {reason}")
             elif not self.dry_run:
                 self.store.save()  # high_water 영속화
         if not sold:
@@ -231,18 +241,34 @@ class PaperTrader:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
     # ---------------------------------------------------------------- 주문
-    def _order(self, code: str, qty: int, side: str) -> bool:
-        """주문 전송. 성공 여부 반환 (dry-run은 항상 True=미리보기)."""
+    def _order(self, code: str, qty: int, side: str) -> tuple[bool, str]:
+        """주문 전송. (성공여부, 주문번호) 반환. dry-run은 (True, "")."""
         if self.dry_run:
             print(f"  [DRY-RUN] {side} {code} {qty}주 (주문 미전송)")
-            return True
+            return True, ""
         try:
             resp = self.client.place_order(code, qty, price=0, side=side)  # 시장가
         except Exception as e:  # noqa: BLE001
             print(f"  ⚠️ 주문 오류 {code}: {e}")
-            return False
+            return False, ""
         if resp.get("rt_cd") != "0":
             print(f"  ⚠️ 주문 거부 {code}: {resp.get('msg1')}")
-            return False
-        print(f"  ✅ 주문 접수 {side} {code} {qty}주: {resp.get('msg1')}")
-        return True
+            return False, ""
+        odno = str(resp.get("output", {}).get("ODNO", ""))
+        print(f"  ✅ 주문 접수 {side} {code} {qty}주 (주문번호 {odno or '-'})")
+        return True, odno
+
+    def _resolve_fill(
+        self, odno: str, code: str, fallback_price: float, fallback_qty: int
+    ) -> tuple[float, int]:
+        """실제 체결가/체결수량을 조회. dry-run이거나 조회 실패 시 fallback 사용."""
+        if self.dry_run or not odno:
+            return fallback_price, fallback_qty
+        try:
+            qty, price = self.client.order_fill(odno, code)
+            if qty > 0 and price > 0:
+                return price, qty
+        except Exception:  # noqa: BLE001
+            pass
+        print(f"  ⚠️ {code} 체결가 조회 실패 → 참조가 {fallback_price:.0f} 로 기록")
+        return fallback_price, fallback_qty
