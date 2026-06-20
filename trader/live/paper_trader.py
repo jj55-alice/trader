@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from trader.broker.kis import KISClient
@@ -29,6 +29,20 @@ from trader.strategy.strategy import Decision, evaluate
 
 STATE_PATH = Path("data/positions.json")
 TRADE_LOG_PATH = Path("data/trades.jsonl")
+
+
+def _sessions_between(entry: date, today: date) -> int:
+    """entry 다음날부터 today까지의 영업일(주말 제외) 수. (공휴일은 미반영)
+
+    달력일 대신 영업일로 보유기간을 세어 주말로 인한 조기 청산을 막는다.
+    """
+    days = 0
+    d = entry
+    while d < today:
+        d += timedelta(days=1)
+        if d.weekday() < 5:  # 월~금
+            days += 1
+    return days
 
 
 @dataclass
@@ -90,13 +104,16 @@ class PaperTrader:
         """후보별로 유니버스 스크린 → DayData 구성 → 진입 판단."""
         results: list[tuple[WatchItem, Decision]] = []
         for w in watchlist:
-            mktcap, _ = fetch_universe_info(self.client, w.code)
-            float_cap = mktcap * w.float_ratio
-            meta = StockMeta(w.code, w.name, float_market_cap=float_cap)
-            day = build_today_daydata(self.client, meta, trade_date)
-            if record:
-                save_day(day)  # 분봉 히스토리 누적 (백테스트용)
-            results.append((w, evaluate(day, self.params)))
+            try:  # 한 종목 실패가 나머지 진입을 막지 않도록 격리
+                mktcap, _ = fetch_universe_info(self.client, w.code)
+                float_cap = mktcap * w.float_ratio
+                meta = StockMeta(w.code, w.name, float_market_cap=float_cap)
+                day = build_today_daydata(self.client, meta, trade_date)
+                if record:
+                    save_day(day)  # 분봉 히스토리 누적 (백테스트용)
+                results.append((w, evaluate(day, self.params)))
+            except Exception as e:  # noqa: BLE001
+                print(f"  ⚠️ {w.code} {w.name} 평가 실패(건너뜀): {e}")
         return results
 
     def run_entry(self, watchlist: list[WatchItem], trade_date: date) -> list[str]:
@@ -110,6 +127,12 @@ class PaperTrader:
             key=lambda x: x[1].score,
             reverse=True,
         )
+        # 이미 보유 중인 종목은 재매수하지 않는다 (포지션 기록 덮어쓰기/유령 물량 방지)
+        held = set(self.store.positions)
+        skipped_held = [w.code for w, _ in enters if w.code in held]
+        if skipped_held:
+            print(f"  보유 중이라 재매수 제외: {', '.join(skipped_held)}")
+        enters = [(w, d) for w, d in enters if w.code not in held]
         slots = self.max_positions - len(self.store.positions)
         enters = enters[: max(0, slots)]
         if not enters:
@@ -138,7 +161,8 @@ class PaperTrader:
         sold: list[str] = []
         for code, pos in list(self.store.positions.items()):
             entry = date.fromisoformat(pos["entry_date"])
-            if (trade_date - entry).days >= self.params.hold_days:
+            held_sessions = _sessions_between(entry, trade_date)
+            if held_sessions >= self.params.hold_days:
                 price = self._safe_price(code)
                 if not self._order(code, pos["qty"], side="sell"):
                     continue
@@ -147,7 +171,7 @@ class PaperTrader:
                     self._log_trade("sell", code, pos.get("name", code), pos["qty"],
                                     price, reason="보유기간 만료", entry_price=pos["entry_price"])
                 sold.append(code)
-                print(f"  매도: {code} {pos['qty']}주 (보유 {(trade_date-entry).days}일)")
+                print(f"  매도: {code} {pos['qty']}주 (보유 {held_sessions}영업일)")
         if not sold:
             print("보유기간 청산 대상 없음.")
         return sold

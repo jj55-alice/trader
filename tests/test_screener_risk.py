@@ -8,7 +8,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from trader.live.paper_trader import PaperTrader, PositionStore, WatchItem
+from trader.live.paper_trader import (
+    PaperTrader, PositionStore, WatchItem, _sessions_between,
+)
 from trader.strategy.params import StrategyParams
 from trader.universe.screener import screen
 
@@ -54,6 +56,17 @@ def test_screen_filters_cap_value_and_etf():
     assert codes == {"100000"}
     assert res[0].trading_value == 600.0
     assert res[0].market_cap == 2000.0
+
+
+def test_sessions_between_skips_weekends():
+    # 2026-06-19 금 → 22 월 = 1영업일 (토·일 제외)
+    assert _sessions_between(date(2026, 6, 19), date(2026, 6, 22)) == 1
+    # 금 → 화 = 2영업일
+    assert _sessions_between(date(2026, 6, 19), date(2026, 6, 23)) == 2
+    # 월 → 화 = 1영업일
+    assert _sessions_between(date(2026, 6, 22), date(2026, 6, 23)) == 1
+    # 같은 날 = 0
+    assert _sessions_between(date(2026, 6, 22), date(2026, 6, 22)) == 0
 
 
 def test_risk_exit_stop_and_take(tmp_path, monkeypatch):
