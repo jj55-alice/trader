@@ -202,6 +202,19 @@ class KISClient:
         )
         return data.get("output2", []) or []
 
+    def investor_trend(self, code: str) -> list[dict]:
+        """종목별 투자자매매동향 (FHKST01010900). 최근 ~30영업일, 최신일 우선.
+
+        output 행: frgn_ntby_qty(외국인 순매수수량), orgn_ntby_qty(기관 순매수수량),
+        prsn_ntby_qty(개인), stck_clpr(종가), stck_bsop_date 등.
+        """
+        data = self._get(
+            "/uapi/domestic-stock/v1/quotations/inquire-investor",
+            "FHKST01010900",
+            {"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": code},
+        )
+        return data.get("output", []) or []
+
     def volume_rank(self, blng_cls_code: str = "3") -> list[dict]:
         """거래 순위 (FHPST01710000). 약 30건 반환.
 

@@ -108,7 +108,10 @@ class PaperTrader:
                 mktcap, _ = fetch_universe_info(self.client, w.code)
                 float_cap = mktcap * w.float_ratio
                 meta = StockMeta(w.code, w.name, float_market_cap=float_cap)
-                day = build_today_daydata(self.client, meta, trade_date)
+                day = build_today_daydata(
+                    self.client, meta, trade_date,
+                    smart_money_lookback=self.params.supply_demand_lookback,
+                )
                 if record:
                     save_day(day)  # 분봉 히스토리 누적 (백테스트용)
                 results.append((w, evaluate(day, self.params)))

@@ -28,10 +28,18 @@ class StrategyParams:
     # --- Rule 8: 역배열 차단 ---
     block_on_reverse_arrangement: bool = True
 
+    # --- 수급 신호 (외국인+기관 순매수, Rule 확장) ---
+    use_supply_demand: bool = True
+    supply_demand_lookback: int = 1  # 최근 N영업일 순매수 합
+    supply_demand_min: float = 0.0  # 이 금액(억) 이상 순매수면 가산
+    block_on_net_sell: bool = False  # 강한 순매도면 진입 차단
+    net_sell_block: float = 50.0  # 순매도 -이 금액(억) 이하면 차단
+
     # --- 점수 가중치 (진입 확신도) ---
     score_recover_after_break: float = 1.0  # Rule 4: 세력 개입(시가 재돌파)
     score_held_open_on_dip: float = 0.5  # Rule 3: 눌림에도 시가 지지
     score_aligned_ma: float = 0.3  # 정배열 가산
+    score_supply_demand: float = 0.5  # 외국인+기관 순매수 확인 가산
 
     # --- 매매/청산 ---
     min_score_to_enter: float = 0.0  # 이 점수 초과해야 진입 (0이면 통과 전부 진입)

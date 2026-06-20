@@ -37,16 +37,19 @@ def _bars(path: list[float], total_value: float = 800.0) -> list[MinuteBar]:
     return bars
 
 
-def _daily(reverse: bool = False) -> DailyContext:
+def _daily(reverse: bool = False, smart_money: float = 0.0) -> DailyContext:
     if reverse:
-        return DailyContext(date(2025, 1, 6), OPEN, OPEN * 0.97, OPEN, OPEN * 1.04)
-    return DailyContext(date(2025, 1, 6), OPEN, OPEN * 1.02, OPEN, OPEN * 0.97)
+        return DailyContext(date(2025, 1, 6), OPEN, OPEN * 0.97, OPEN, OPEN * 1.04,
+                            smart_money_net=smart_money)
+    return DailyContext(date(2025, 1, 6), OPEN, OPEN * 1.02, OPEN, OPEN * 0.97,
+                        smart_money_net=smart_money)
 
 
 def _day(path: list[float], cap: float = 2000.0, reverse: bool = False,
-         total_value: float = 800.0) -> DayData:
+         total_value: float = 800.0, smart_money: float = 0.0) -> DayData:
     meta = StockMeta("900001", "테스트", float_market_cap=cap)
-    return DayData(meta, date(2025, 1, 6), _bars(path, total_value), _daily(reverse))
+    return DayData(meta, date(2025, 1, 6), _bars(path, total_value),
+                   _daily(reverse, smart_money))
 
 
 def _full_session(waypoints: list[tuple[float, float]]) -> list[float]:
@@ -115,3 +118,24 @@ def test_universe_low_trading_value_is_blocked():
     d = evaluate(day, PARAMS)
     assert d.enter is False
     assert any("거래대금 부족" in r for r in d.reasons)
+
+
+def test_supply_demand_adds_bonus():
+    # 외인+기관 순매수 100억 → 수급 확인 가산
+    base = _day(_full_session(BREAK_RECOVER), smart_money=0.0)
+    pos = _day(_full_session(BREAK_RECOVER), smart_money=100.0)
+    db = evaluate(base, PARAMS)
+    dp = evaluate(pos, PARAMS)
+    assert dp.enter and db.enter
+    assert dp.score == db.score + PARAMS.score_supply_demand
+    assert any("수급 확인" in r for r in dp.reasons)
+
+
+def test_net_sell_blocks_when_enabled():
+    import dataclasses
+    # 강한 순매도(-100억) + block_on_net_sell → 진입 차단
+    params = dataclasses.replace(PARAMS, block_on_net_sell=True, net_sell_block=50.0)
+    day = _day(_full_session(BREAK_RECOVER), smart_money=-100.0)
+    d = evaluate(day, params)
+    assert d.enter is False
+    assert any("순매도" in r and "차단" in r for r in d.reasons)

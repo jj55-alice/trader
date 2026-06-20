@@ -23,6 +23,11 @@ strategy:
   decision_time: "15:00"
   # Rule 8
   block_on_reverse_arrangement: true
+  # 수급 신호 (외국인+기관 순매수)
+  use_supply_demand: true
+  supply_demand_lookback: 1     # 최근 N영업일 순매수 합
+  block_on_net_sell: false      # 강한 순매도면 진입 차단
+  net_sell_block: 50            # 순매도 -50억 이하면 차단 (block_on_net_sell=true일 때)
   # 매매
   hold_days: 1
   # 실시간 리스크 청산 (0이면 비활성)

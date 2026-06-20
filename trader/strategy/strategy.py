@@ -88,6 +88,20 @@ def evaluate(day: DayData, params: StrategyParams) -> Decision:
         score += params.score_aligned_ma
         reasons.append(f"정배열 가산 +{params.score_aligned_ma}")
 
+    # 수급 신호: 외국인+기관 순매수 확인 (강한 순매도면 선택적 차단)
+    if params.use_supply_demand:
+        smn = day.daily.smart_money_net
+        if params.block_on_net_sell and smn <= -params.net_sell_block:
+            reasons.append(f"외인·기관 순매도 {smn:,.0f}억 → 진입 차단")
+            return Decision(False, score, decision_price, reasons)
+        if smn > 0 and smn >= params.supply_demand_min:
+            score += params.score_supply_demand
+            reasons.append(
+                f"외인·기관 순매수 {smn:,.0f}억 (수급 확인) +{params.score_supply_demand}"
+            )
+        elif smn < 0:
+            reasons.append(f"외인·기관 순매도 {smn:,.0f}억 (수급 미확인)")
+
     if score <= params.min_score_to_enter and params.min_score_to_enter > 0:
         reasons.append(
             f"확신도 부족: score {score:.2f} <= {params.min_score_to_enter}"

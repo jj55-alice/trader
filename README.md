@@ -17,6 +17,7 @@
 | 6 | 진입은 장 마감 직전 결정 | `strategy.py` `decision_time` | 15:00 이후 가격 기준 |
 | 7 | 거래대금 500억↑, 유통시총 1000~3000억 | `universe/filter.py` | 유니버스 필터 |
 | 8 | 역배열 하락주 바닥 예측 금지, 이평선 정배열까지 대기 | `strategy.py` | 역배열 → 진입 차단 |
+| + | (확장) 외국인·기관 순매수 = 수급 확인 | `kis_loader.py`·`strategy.py` | 순매수 시 가산, 강한 순매도 시 선택적 차단 |
 
 임계값은 모두 `trader/strategy/params.py` 에서 조정한다.
 
