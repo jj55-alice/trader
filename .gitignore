@@ -8,6 +8,7 @@ logs/
 # 비밀값 / 실데이터
 .env
 config/settings.yaml
-data/
+# 루트 런타임 데이터만 무시 (소스 패키지 trader/data/ 는 추적). 인라인 주석 금지!
+/data/
 *.parquet
 *.csv
