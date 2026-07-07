@@ -75,3 +75,55 @@ def test_runner_hard_stop_loses_capital():
     stopped = [o for o in res.outcomes if o.exit_reason == "STOP"]
     assert stopped and stopped[0].net_return < 0
     assert res.equity_curve[-1][1] < res.starting_capital
+
+
+def test_equity_marking_carries_forward_last_close_on_gap_day():
+    # 코드 A: day0에 씨앗 진입, day1엔 바가 없음(결측), day2에 재등장.
+    # 코드 B: 모든 날짜에 바가 있지만 거래대금 미달로 절대 진입하지 않음
+    #         (all_dates에 day1을 포함시키기 위한 용도).
+    d0 = date(2025, 3, 3)
+    days = [d0 + timedelta(days=i) for i in range(3)]
+    a_bars = [
+        (days[0], 9800, 10100, 9700, 10000, 1000, 800),  # 씨앗: 종가 10000
+        # days[1]엔 A 바 없음 (결측)
+        (days[2], 10000, 10100, 9900, 10050, 1000, 800),
+    ]
+    b_bars = [
+        (days[0], 100, 101, 99, 100, 10, 1),   # 거래대금 미달 → 진입 안 함
+        (days[1], 100, 101, 99, 100, 10, 1),
+        (days[2], 100, 101, 99, 100, 10, 1),
+    ]
+    a_contexts = {b[0]: _ctx(b[0], b[4]) for b in a_bars}
+    b_contexts = {b[0]: _ctx(b[0], b[4]) for b in b_bars}
+    data = {
+        "A": {"name": "코드A", "bars": a_bars, "contexts": a_contexts,
+              "mktcap_factor": 1e5},
+        "B": {"name": "코드B", "bars": b_bars, "contexts": b_contexts,
+              "mktcap_factor": 1e5},
+    }
+    sp = StrategyParams(min_trading_value=100, min_float_cap=100,
+                        max_float_cap=1e12, min_first30_volatility=0.01)
+    mp = MartingaleParams(ratio=2.0, max_rounds=4, step=0.03,
+                          take_profit=0.03, max_concurrent=2)
+    res = run_martingale_backtest(data, sp, mp, capital=1e8)
+
+    curve = dict(res.equity_curve)
+    assert len(curve) == 3
+    eq0 = curve[days[0]]
+    eq1 = curve[days[1]]
+    eq2 = curve[days[2]]
+
+    # A의 씨앗은 day0 종가로 매수되었으므로 day0 자기자본은 시작자본과 거의 같다
+    # (현금 감소분 = 매수한 주식의 평가액). day1엔 A 바가 결측이므로, 버그가 있다면
+    # 그 보유분이 0으로 평가되어 예산(budget≈3천만원)만큼 급락했다가 day2에 복귀한다.
+    # 수정 후에는 마지막 관측 종가로 이월 평가되어 day0/day1/day2가 서로 근접해야 한다.
+    budget = mp.ladder_budget_ratio * res.starting_capital
+    assert abs(eq0 - res.starting_capital) < budget * 0.1
+    # day1엔 A에 어떤 피드도 발생하지 않으므로(바 결측) 보유분·현금 모두 불변
+    # → day1 자기자본은 day0과 (부동소수 오차 이내로) 완전히 같아야 한다.
+    # 버그가 있으면 A의 보유분이 0으로 평가되어 day0보다 뚜렷이 낮아진다.
+    assert eq1 == eq0, (
+        f"day1 equity({eq1})가 day0({eq0})과 달라졌다 — 결측일 보유분이 0으로 평가됐을 가능성"
+    )
+    # day2도 A가 계속 열려 있으므로 순수 현금 수준으로 떨어지지 않아야 한다
+    assert eq2 > res.starting_capital * 0.9

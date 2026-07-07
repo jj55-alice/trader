@@ -65,6 +65,7 @@ def run_martingale_backtest(
             all_dates.add(b[0])
 
     open_ladders: dict[str, tuple[LadderState, str, date]] = {}  # code → (state, name, entry_date)
+    last_close: dict[str, float] = {}  # code → 마지막으로 관측된 종가 (결측일 이월용)
 
     for dt in sorted(all_dates):
         # (A) 기존 사다리 진행
@@ -74,6 +75,7 @@ def run_martingale_backtest(
             if bar is None:
                 continue
             _dt, o, h, l, c, _v, _val = bar
+            last_close[code] = c
             before = st.invested
             st.feed(low=l, high=h, close=c)
             cash -= (st.invested - before)  # 신규 추가매수분 현금 차감
@@ -113,14 +115,17 @@ def run_martingale_backtest(
             st = open_ladder(entry_price=c, budget=budget, params=mparams)
             cash -= st.invested
             open_ladders[code] = (st, name, dt)
+            last_close[code] = c
             res.seeds_opened += 1
 
         # (C) 에쿼티 마킹 (현금 + 열린 포지션 평가액)
+        # 당일 바가 없는 종목은 마지막 관측 종가로 이월 평가 (사다리 개설 시점에
+        # last_close가 채워지므로 열린 사다리는 항상 값이 존재)
         holdings = 0.0
         for code, (st, _n, _e) in open_ladders.items():
             bar = bar_by.get((code, dt))
-            if bar is not None:
-                holdings += st.shares * bar[4]  # 당일 종가
+            close = bar[4] if bar is not None else last_close[code]
+            holdings += st.shares * close
         res.equity_curve.append((dt, cash + holdings))
 
     return res
