@@ -76,12 +76,14 @@ def run_martingale_backtest(
                 continue
             _dt, o, h, l, c, _v, _val = bar
             last_close[code] = c
-            before = st.invested
-            st.feed(low=l, high=h, close=c)
-            cash -= (st.invested - before)  # 신규 추가매수분 현금 차감
+            st.feed(open_price=o, low=l, high=h, close=c)
+            # 예산 전액을 이미 개설 시점에 예약해 두었으므로 추가매수는
+            # 예약분에서 소진될 뿐, 현금을 추가로 차감하지 않는다(레버리지 방지).
             if st.closed:
-                proceeds = st.invested * (st.exit_price / st.avg_cost - cost)
-                cash += proceeds
+                # 미투입 예약분 환급 + 투입분의 실현손익 반영
+                cash += (st.budget - st.invested) + st.invested * (
+                    st.exit_price / st.avg_cost - cost
+                )
                 res.outcomes.append(LadderOutcome(
                     code=code, name=name, entry_date=edate, exit_date=dt,
                     rounds_used=len(st.fills), invested=st.invested,
@@ -113,7 +115,7 @@ def run_martingale_backtest(
             if cash < budget:
                 continue
             st = open_ladder(entry_price=c, budget=budget, params=mparams)
-            cash -= st.invested
+            cash -= budget  # 사다리 예산 전액을 예약(레버리지 방지)
             open_ladders[code] = (st, name, dt)
             last_close[code] = c
             res.seeds_opened += 1
@@ -125,7 +127,26 @@ def run_martingale_backtest(
         for code, (st, _n, _e) in open_ladders.items():
             bar = bar_by.get((code, dt))
             close = bar[4] if bar is not None else last_close[code]
-            holdings += st.shares * close
+            # 예약분 중 미투입 잔여(budget-invested)는 여전히 이 사다리 소속의
+            # 현금성 자산이고, 투입분은 shares*close로 시가평가한다.
+            holdings += (st.budget - st.invested) + st.shares * close
         res.equity_curve.append((dt, cash + holdings))
+
+    # 데이터 종료 시점까지 열려 있던 사다리는 청산되지 않은 미결 포지션이다.
+    # outcome 통계(승률·최악수익률·파산확률)에서 이를 제외하면 낙관 편향이
+    # 생기므로, 마지막 관측 종가로 마킹한 OPEN_END outcome을 추가한다.
+    # (현금/에쿼티는 이미 위 (C) 단계에서 반영되었으므로 여기서는 건드리지 않는다.)
+    if all_dates:
+        last_dt = max(all_dates)
+        for code, (st, name, edate) in open_ladders.items():
+            close = last_close[code]
+            res.outcomes.append(LadderOutcome(
+                code=code, name=name, entry_date=edate, exit_date=last_dt,
+                rounds_used=len(st.fills), invested=st.invested,
+                avg_cost=st.avg_cost, exit_price=close,
+                exit_reason="OPEN_END",
+                net_return=close / st.avg_cost - 1.0 - cost,
+                days_held=st.days_held,
+            ))
 
     return res

@@ -28,13 +28,12 @@ def test_equity_mdd_monotonic_up_is_zero():
 
 
 def test_bankruptcy_prob_zero_when_all_wins():
-    # 항상 +3% 익절이면 파산 없음
-    assert bankruptcy_probability([0.03] * 20, ladder_budget_ratio=0.3,
-                                  n_sims=500, seed=1) == 0.0
+    # 항상 자본 대비 +1%면 파산 없음 (capital-relative returns)
+    assert bankruptcy_probability([0.01] * 20, n_sims=500, seed=1) == 0.0
 
 
 def test_bankruptcy_prob_positive_with_ruinous_loss():
-    # 전액 손실(-1.0)이 섞이고 베팅비율이 높으면 파산 경로 발생
-    p = bankruptcy_probability([0.03, 0.03, -1.0], ladder_budget_ratio=0.9,
-                               ruin_level=0.5, n_sims=2000, seed=1)
+    # 자본 대비 -60%짜리 파산성 손실이 섞이면 파산 경로 발생
+    p = bankruptcy_probability([0.01, 0.01, -0.6], ruin_level=0.5,
+                               n_sims=2000, seed=1)
     assert p > 0.0

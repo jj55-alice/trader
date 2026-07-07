@@ -96,11 +96,18 @@ class LadderState:
         self.exit_price = price
         self.exit_reason = reason
 
-    def feed(self, low: float, high: float, close: float) -> None:
-        """하루치 일봉(저가/고가/종가)으로 사다리를 진행한다.
+    def feed(self, open_price: float, low: float, high: float, close: float) -> None:
+        """하루치 일봉(시가/저가/고가/종가)으로 사다리를 진행한다.
 
         일봉 근사이므로 장중 순서를 알 수 없다. 보수적으로 '악재 우선'
         (저가 먼저)으로 추가매수/손절을 처리한 뒤 익절을 본다.
+
+        주의(V-day, I4): 하루 동안 저가를 찍고(추가매수) 다시 고가로
+        반등해(익절) 같은 봉 안에서 두 이벤트가 모두 유리하게 발생하는
+        경우, 일봉만으로는 장중 순서를 알 수 없어 이 함수는 두 이벤트를
+        모두 그대로 반영한다(추가매수 후 즉시 익절 가능). 실제로는 이런
+        '양방향 유리' 결과가 항상 나오지는 않으므로, 이런 날의 익절 결과는
+        낙관적일 수 있다.
         """
         if self.closed:
             return
@@ -118,10 +125,12 @@ class LadderState:
             self.fills.append(Fill(k, trig, amount, amount / trig))
 
         # ② 최대 회차 소진 후 다음 트리거를 저가가 깨면 하드손절
+        # 시가가 트리거보다 낮게 갭하락 출발했다면 stop이 아니라 (더 불리한)
+        # 시가에 체결된다 — 손절이 항상 트리거가로 체결된다는 낙관을 제거.
         if self.next_round > self.params.max_rounds:
             stop = self.next_trigger()
             if low <= stop:
-                self._close(stop, "STOP")
+                self._close(min(open_price, stop), "STOP")
                 return
 
         # ③ 고가가 익절가 도달 시 익절

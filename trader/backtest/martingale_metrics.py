@@ -28,28 +28,34 @@ def equity_max_drawdown(curve: list[tuple[date, float]]) -> float:
 
 
 def bankruptcy_probability(
-    returns: list[float],
-    ladder_budget_ratio: float,
+    capital_returns: list[float],
     ruin_level: float = 0.5,
     n_sims: int = 2000,
     seed: int = 0,
 ) -> float:
-    """사다리 순수익률 복원추출 → 고정비율 베팅 반복 시뮬. 파산 경로 비율.
+    """자본 대비 사다리 수익률(capital-relative) 복원추출 부트스트랩 → 파산 경로 비율.
 
-    각 스텝에서 자본의 ladder_budget_ratio 만큼을 한 사다리에 걸고, 표본에서
-    뽑은 수익률 r을 적용한다: equity *= (1 + ratio*r). ruin_level 이하로 떨어지면
-    그 경로는 파산으로 집계한다.
+    capital_returns[i] = invested_i / starting_capital * net_return_i 로,
+    사다리별 실제 투입 규모(마틴게일 물타기로 커진 경우 포함)가 이미 가중돼
+    있다. 따라서 여기서는 고정비율을 추가로 곱하지 않고 그대로 자본에
+    반영한다: equity *= (1 + r). ruin_level 이하로 떨어지면 그 경로는
+    파산으로 집계한다(경로당 1회만 카운트).
+
+    한계: 이 부트스트랩은 사다리별 outcome을 IID로 복원추출하므로, 시장
+    급락으로 여러 사다리가 동시에 손절되는 상관 리스크(correlated tail)는
+    과소평가한다. 실현 경로의 실제 낙폭은 equity_mdd가 보여주며, 이 값은
+    그와 별개로 재표본 기반의 꼬리 추정치일 뿐이다.
     """
-    if not returns:
+    if not capital_returns:
         return 0.0
     rng = random.Random(seed)
-    n = len(returns)
+    n = len(capital_returns)
     ruined = 0
     for _ in range(n_sims):
         eq = 1.0
         for _ in range(n):
-            r = returns[rng.randrange(n)]
-            eq *= 1.0 + ladder_budget_ratio * r
+            r = capital_returns[rng.randrange(n)]
+            eq *= 1.0 + r
             if eq <= ruin_level:
                 ruined += 1
                 break
@@ -68,7 +74,7 @@ class MartingaleSummary:
     avg_rounds: float
 
 
-def summarize(res: MartingaleResult, mparams_budget_ratio: float) -> MartingaleSummary:
+def summarize(res: MartingaleResult) -> MartingaleSummary:
     rets = [o.net_return for o in res.outcomes]
     n = len(rets)
     if n == 0:
@@ -76,13 +82,17 @@ def summarize(res: MartingaleResult, mparams_budget_ratio: float) -> MartingaleS
     wins = [r for r in rets if r > 0]
     start = res.starting_capital
     end = res.equity_curve[-1][1] if res.equity_curve else start
+    # 자본 대비 사다리별 수익률: invested/starting_capital * net_return.
+    # 물타기로 투입 규모가 커진 사다리(파산급 손실)가 씨앗만 체결되고 끝난
+    # 사다리보다 파산확률에 더 크게 반영되도록 한다(마틴게일 비대칭 보존).
+    roc = [o.invested / start * o.net_return for o in res.outcomes] if start > 0 else []
     return MartingaleSummary(
         n_ladders=n,
         win_rate=len(wins) / n,
         avg_return=sum(rets) / n,
         total_return=(end / start - 1.0) if start > 0 else 0.0,
         equity_mdd=equity_max_drawdown(res.equity_curve),
-        bankruptcy_prob=bankruptcy_probability(rets, mparams_budget_ratio),
+        bankruptcy_prob=bankruptcy_probability(roc),
         worst_return=min(rets),
         avg_rounds=sum(o.rounds_used for o in res.outcomes) / n,
     )

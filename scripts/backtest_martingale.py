@@ -89,8 +89,10 @@ def main() -> None:
     mp = MartingaleParams()
     res = run_martingale_backtest(data, sparams, mp, capital=args.capital)
     print(f"대상 {len(data)}종목 / 평가 {res.evaluated} 종목·일 / 씨앗 {res.seeds_opened}\n")
-    print(format_martingale_report(summarize(res, mp.ladder_budget_ratio)))
+    print(format_martingale_report(summarize(res)))
     print("\n※ 일봉 근사 백테스트: 장중 순서를 알 수 없어 '악재 우선' 보수 가정으로 근사합니다.")
+    print("※ 같은 날 저가에서 추가매수 후 고가에서 익절(V자 반등)이 겹치는 날은")
+    print("  일봉만으로 장중 순서를 알 수 없어 익절 결과가 낙관적일 수 있습니다.")
     print("⚠️ 마틴게일은 파산확률이 핵심 지표입니다. 총수익률보다 MDD·파산확률을 먼저 보세요.")
 
     if args.sweep:
@@ -104,7 +106,7 @@ def main() -> None:
                     p = _dc.replace(mp, ratio=ratio, max_rounds=n,
                                     ladder_budget_ratio=budget)
                     r = run_martingale_backtest(data, sparams, p, capital=args.capital)
-                    s = summarize(r, budget)
+                    s = summarize(r)
                     label = f"r={ratio} N={n} budget={budget:.0%}"
                     print(f"{label:<34} {s.n_ladders:>5} {s.win_rate:>6.1%} "
                           f"{s.total_return:>+8.1%} {s.equity_mdd:>6.1%} "

@@ -127,3 +127,57 @@ def test_equity_marking_carries_forward_last_close_on_gap_day():
     )
     # day2도 A가 계속 열려 있으므로 순수 현금 수준으로 떨어지지 않아야 한다
     assert eq2 > res.starting_capital * 0.9
+
+
+def test_runner_no_leverage_under_high_budget():
+    # ladder_budget_ratio=0.6, max_concurrent=3 이면 산술적으로는 최대 3개의
+    # 사다리(합계 예산비율 180%)가 동시에 열릴 수 있을 것 같지만, 예산 전액을
+    # 현금에서 예약하는 모델에서는 cash가 budget보다 작아지면 새 사다리를
+    # 열 수 없다. capital=1e8, budget=6e7이면 자본은 딱 1개만 감당 가능
+    # (floor(1/0.6)=1) → 같은 날 두 종목이 동시에 신호를 내도 1개만 개설된다.
+    d0 = date(2025, 4, 7)
+    days = [d0 + timedelta(days=i) for i in range(3)]
+    bars = [
+        (days[0], 9800, 10100, 9700, 10000, 1000, 800),
+        (days[1], 10000, 10100, 9900, 10050, 1000, 800),
+        (days[2], 10050, 10150, 9950, 10100, 1000, 800),
+    ]
+    a_contexts = {b[0]: _ctx(b[0], b[4]) for b in bars}
+    b_contexts = {b[0]: _ctx(b[0], b[4]) for b in bars}
+    data = {
+        "A": {"name": "코드A", "bars": bars, "contexts": a_contexts, "mktcap_factor": 1e5},
+        "B": {"name": "코드B", "bars": bars, "contexts": b_contexts, "mktcap_factor": 1e5},
+    }
+    sp = StrategyParams(min_trading_value=100, min_float_cap=100,
+                        max_float_cap=1e12, min_first30_volatility=0.01)
+    mp = MartingaleParams(ratio=2.0, max_rounds=4, step=0.03,
+                          take_profit=0.03, ladder_budget_ratio=0.6,
+                          max_concurrent=3)
+    res = run_martingale_backtest(data, sp, mp, capital=1e8)
+    # 같은 날 두 종목 모두 신호를 냈지만 자본 상 1개만 개설 가능해야 한다
+    assert res.seeds_opened == 1
+    # 레버리지가 없으므로 에쿼티가 음수/붕괴되는 값이 없어야 한다
+    assert all(v > 0 for _dt, v in res.equity_curve)
+
+
+def test_runner_open_ladder_counted_at_end():
+    # 씨앗 진입 후 계속 물타기 트리거·익절 어느 쪽도 건드리지 않고 데이터가
+    # 끝나면(미결 포지션) OPEN_END outcome으로 집계되어야 한다(승률/파산확률
+    # censoring 방지).
+    d0 = date(2025, 5, 12)
+    days = [d0 + timedelta(days=i) for i in range(3)]
+    bars = [
+        (days[0], 9800, 10100, 9700, 10000, 1000, 800),  # 씨앗: 종가 10000
+        (days[1], 9900, 9950,  9800, 9850,  1000, 800),  # 트리거(9700)도, 익절(10300)도 안 닿음
+        (days[2], 9850, 9900,  9800, 9820,  1000, 800),  # 계속 미결, 소폭 손실
+    ]
+    data = _make_data(bars)
+    sp = StrategyParams(min_trading_value=100, min_float_cap=100,
+                        max_float_cap=1e12, min_first30_volatility=0.01)
+    mp = MartingaleParams(ratio=2.0, max_rounds=4, step=0.03,
+                          take_profit=0.03, max_concurrent=1)
+    res = run_martingale_backtest(data, sp, mp, capital=1e8)
+    open_end = [o for o in res.outcomes if o.exit_reason == "OPEN_END"]
+    assert open_end
+    assert open_end[0].net_return < 0
+    assert open_end[0] in res.outcomes
