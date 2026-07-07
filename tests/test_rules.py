@@ -105,8 +105,8 @@ def test_reverse_arrangement_is_blocked():
 
 
 def test_universe_cap_out_of_range_is_blocked():
-    # 유통시총 5000억 → 허용 1000~3000억 밖, Rule 7 차단
-    day = _day(_full_session(BREAK_RECOVER), cap=5000.0)
+    # 유통시총 8000억 → 허용 500~5000억 밖, Rule 7 차단
+    day = _day(_full_session(BREAK_RECOVER), cap=8000.0)
     d = evaluate(day, PARAMS)
     assert d.enter is False
     assert any("유통시총" in r for r in d.reasons)
@@ -127,8 +127,36 @@ def test_supply_demand_adds_bonus():
     db = evaluate(base, PARAMS)
     dp = evaluate(pos, PARAMS)
     assert dp.enter and db.enter
-    assert dp.score == db.score + PARAMS.score_supply_demand
+    assert abs(dp.score - (db.score + PARAMS.score_supply_demand)) < 1e-9
     assert any("수급 확인" in r for r in dp.reasons)
+
+
+def test_require_recover_gate_blocks_without_break():
+    import dataclasses
+    # 상승 후 시가 지지(재돌파 아님) + 게이트 ON → 진입 차단
+    params = dataclasses.replace(PARAMS, require_recover_after_break=True)
+    day = _day(_full_session(
+        [(0, 1.0), (0.05, 1.025), (0.1, 1.006), (0.4, 1.004), (0.7, 1.015), (1.0, 1.03)]))
+    d = evaluate(day, params)
+    assert d.enter is False
+    assert any("재돌파" in r or "세력" in r for r in d.reasons)
+
+
+def test_require_recover_gate_allows_with_break():
+    import dataclasses
+    # 시가 깼다가 재돌파 + 게이트 ON → 진입 허용
+    params = dataclasses.replace(PARAMS, require_recover_after_break=True)
+    day = _day(_full_session(BREAK_RECOVER))
+    d = evaluate(day, params)
+    assert d.enter is True
+
+
+def test_require_recover_default_off_is_backward_compatible():
+    # 게이트 OFF(기본값) + 지지형 → 기존처럼 진입 가능
+    day = _day(_full_session(
+        [(0, 1.0), (0.05, 1.025), (0.1, 1.006), (0.4, 1.004), (0.7, 1.015), (1.0, 1.03)]))
+    d = evaluate(day, PARAMS)
+    assert d.enter is True
 
 
 def test_net_sell_blocks_when_enabled():

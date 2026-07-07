@@ -10,8 +10,8 @@ from datetime import time
 class StrategyParams:
     # --- Rule 7: 유니버스 필터 ---
     min_trading_value: float = 500.0  # 거래대금 하한 (억원)
-    min_float_cap: float = 1000.0  # 유통시총 하한 (억원)
-    max_float_cap: float = 3000.0  # 유통시총 상한 (억원)
+    min_float_cap: float = 500.0   # 유통시총 하한 (억원)
+    max_float_cap: float = 5000.0  # 유통시총 상한 (억원)
 
     # --- Rule 1: 장 시작 30분 변동성 ---
     first30_minutes: int = 30  # 변동성 측정 구간 (분)
@@ -28,6 +28,9 @@ class StrategyParams:
     # --- Rule 8: 역배열 차단 ---
     block_on_reverse_arrangement: bool = True
 
+    # --- 트랙 게이트: 시가 재돌파(세력 개입) 필수 (중소형 트랙용) ---
+    require_recover_after_break: bool = False
+
     # --- 수급 신호 (외국인+기관 순매수, Rule 확장) ---
     use_supply_demand: bool = True
     supply_demand_lookback: int = 1  # 최근 N영업일 순매수 합
@@ -40,6 +43,23 @@ class StrategyParams:
     score_held_open_on_dip: float = 0.5  # Rule 3: 눌림에도 시가 지지
     score_aligned_ma: float = 0.3  # 정배열 가산
     score_supply_demand: float = 0.5  # 외국인+기관 순매수 확인 가산
+
+    # --- 멀티팩터 추가 점수 ---
+    # 장기 모멘텀: 진입가가 MA60 대비 충분히 위에 있으면 가산
+    use_factor_vs_ma60: bool = True
+    factor_vs_ma60_min: float = 0.03   # MA60 대비 최소 +3% 이상이어야 가산
+    score_vs_ma60: float = 0.3         # 장기 모멘텀 가산값
+    # 단기 가속: MA5가 MA20 대비 앞서 나갈수록 추세 가속 신호
+    use_factor_ma_accel: bool = True
+    factor_ma_accel_min: float = 0.01  # MA5/MA20 > 1 + 1% 이상이어야 가산
+    score_ma_accel: float = 0.2        # 단기 가속 가산값
+
+    # --- 포지션 사이징 ---
+    use_vol_sizing: bool = True          # True=변동성 역비례, False=균등배분
+    vol_target_ratio: float = 0.01      # 포지션당 목표 일간 변동성 / capital (1%)
+    vol_max_ratio: float = 0.20         # 단일 포지션 상한 (자본의 20%)
+    vol_min_ratio: float = 0.05         # 단일 포지션 하한 (자본의 5%)
+    vol_fallback: float = 0.02          # 변동성 추정 불가 시 기본값 (2%)
 
     # --- 매매/청산 ---
     min_score_to_enter: float = 0.0  # 이 점수 초과해야 진입 (0이면 통과 전부 진입)
