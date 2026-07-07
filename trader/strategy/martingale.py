@@ -91,6 +91,48 @@ class LadderState:
             return self.avg_cost * (1 - self.params.step)
         return self.trigger_price(self.next_round)
 
+    def _close(self, price: float, reason: str) -> None:
+        self.closed = True
+        self.exit_price = price
+        self.exit_reason = reason
+
+    def feed(self, low: float, high: float, close: float) -> None:
+        """하루치 일봉(저가/고가/종가)으로 사다리를 진행한다.
+
+        일봉 근사이므로 장중 순서를 알 수 없다. 보수적으로 '악재 우선'
+        (저가 먼저)으로 추가매수/손절을 처리한 뒤 익절을 본다.
+        """
+        if self.closed:
+            return
+        self.days_held += 1
+
+        # ① 저가로 추가매수 회차 소진 (예산 초과 시 중단)
+        while self.next_round <= self.params.max_rounds:
+            trig = self.next_trigger()
+            if low > trig:
+                break
+            k = self.next_round
+            amount = self.round_budget(k)
+            if self.invested + amount > self.budget + 1e-6:
+                break  # 예산 초과 → 이 회차부터 스킵
+            self.fills.append(Fill(k, trig, amount, amount / trig))
+
+        # ② 최대 회차 소진 후 다음 트리거를 저가가 깨면 하드손절
+        if self.next_round > self.params.max_rounds:
+            stop = self.next_trigger()
+            if low <= stop:
+                self._close(stop, "STOP")
+                return
+
+        # ③ 고가가 익절가 도달 시 익절
+        if high >= self.target_price():
+            self._close(self.target_price(), "TAKE_PROFIT")
+            return
+
+        # ④ 시간 손절 (옵션)
+        if self.params.max_hold_days and self.days_held >= self.params.max_hold_days:
+            self._close(close, "TIME")
+
 
 def open_ladder(
     entry_price: float, budget: float, params: MartingaleParams
