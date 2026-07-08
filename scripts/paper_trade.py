@@ -45,12 +45,15 @@ def main() -> None:
     tcfg = config.load_trading_config()
     client = KISClient(cfg, allow_live=False)  # 모의투자: allow_live 불필요
 
+    track_params = config.load_track_params()
     trader = PaperTrader(
         client=client,
         params=params,
         capital=tcfg["capital"],
         max_positions=tcfg["max_positions"],
         dry_run=not args.execute,
+        track_params=track_params,
+        track_slots={"LARGE": 3, "SMALL": 2},
     )
 
     mode = "실행" if args.execute else "DRY-RUN"

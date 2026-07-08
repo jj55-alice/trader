@@ -92,6 +92,8 @@ class PaperTrader:
         max_positions: int = 5,
         dry_run: bool = True,
         store: PositionStore | None = None,
+        track_params: dict[str, StrategyParams] | None = None,
+        track_slots: dict[str, int] | None = None,
     ) -> None:
         self.client = client
         self.params = params
@@ -99,6 +101,14 @@ class PaperTrader:
         self.max_positions = max_positions
         self.dry_run = dry_run
         self.store = store or PositionStore()
+        self.track_params = track_params
+        self.track_slots = track_slots
+
+    def _params_for(self, w: WatchItem) -> StrategyParams:
+        """종목의 트랙 프로파일을 반환. 트랙 미설정/미매칭 시 기본 params."""
+        if self.track_params and w.track in self.track_params:
+            return self.track_params[w.track]
+        return self.params
 
     # ---------------------------------------------------------------- 진입
     def evaluate_watchlist(
@@ -108,16 +118,17 @@ class PaperTrader:
         results: list[tuple[WatchItem, Decision]] = []
         for w in watchlist:
             try:  # 한 종목 실패가 나머지 진입을 막지 않도록 격리
+                p = self._params_for(w)
                 mktcap, _ = fetch_universe_info(self.client, w.code)
                 float_cap = mktcap * w.float_ratio
                 meta = StockMeta(w.code, w.name, float_market_cap=float_cap)
                 day = build_today_daydata(
                     self.client, meta, trade_date,
-                    smart_money_lookback=self.params.supply_demand_lookback,
+                    smart_money_lookback=p.supply_demand_lookback,
                 )
                 if record:
                     save_day(day)  # 분봉 히스토리 누적 (백테스트용)
-                d = evaluate(day, self.params)
+                d = evaluate(day, p)
                 results.append((w, d))
                 self._log_signal(w.code, w.name, d)
             except Exception as e:  # noqa: BLE001
@@ -125,8 +136,44 @@ class PaperTrader:
                 self._log_signal_error(w.code, w.name, str(e))
         return results
 
+    def _buy_one(self, w: WatchItem, d: Decision, trade_date: date) -> bool:
+        """종목 1건 매수: 사이징 → 주문 → 체결 확인 → 포지션 기록."""
+        p = self._params_for(w)
+        if p.use_vol_sizing:
+            qty = vol_target_qty(
+                price=d.price,
+                daily_vol=d.daily_vol,
+                capital=self.capital,
+                target_vol_ratio=p.vol_target_ratio,
+                max_ratio=p.vol_max_ratio,
+                min_ratio=p.vol_min_ratio,
+            )
+        else:
+            alloc = self.capital / self.max_positions
+            qty = int(math.floor(alloc / d.price)) if d.price > 0 else 0
+        if qty <= 0:
+            return False
+        ok, odno = self._order(w.code, qty, side="buy")
+        if not ok:
+            return False  # 주문 실패/거부 → 포지션 기록 안 함
+        # 실제 체결가/수량으로 기록 (시장가라 주문가와 다를 수 있음)
+        fill_price, fill_qty = self._resolve_fill(odno, w.code, d.price, qty)
+        if not self.dry_run:  # dry-run은 부작용 없는 미리보기
+            self.store.open(w.code, trade_date, fill_price, fill_qty, name=w.name)
+            self.store.positions[w.code]["track"] = w.track  # 트랙 기록 (슬롯 배분용)
+            self.store.save()
+            self._log_trade("buy", w.code, w.name, fill_qty, fill_price,
+                            reason=f"[{w.track}] score {d.score:+.2f}")
+        print(f"  매수: {w.code} {w.name} {fill_qty}주 @ {fill_price:,.0f} "
+              f"(score {d.score:+.2f}, vol {d.daily_vol:.1%})")
+        return True
+
     def run_entry(self, watchlist: list[WatchItem], trade_date: date) -> list[str]:
-        """ENTER 신호 종목을 점수순으로 max_positions까지 모의 매수."""
+        """ENTER 신호 종목을 점수순으로 슬롯 한도까지 모의 매수.
+
+        track_slots가 설정되면 트랙별로 슬롯을 분리 배분하고, 아니면 기존처럼
+        max_positions 단일 풀로 진입한다.
+        """
         evals = self.evaluate_watchlist(watchlist, trade_date)
         for w, d in evals:
             print(f"  [{w.code} {w.name}] {d}")
@@ -142,40 +189,30 @@ class PaperTrader:
         if skipped_held:
             print(f"  보유 중이라 재매수 제외: {', '.join(skipped_held)}")
         enters = [(w, d) for w, d in enters if w.code not in held]
-        slots = self.max_positions - len(self.store.positions)
-        enters = enters[: max(0, slots)]
-        if not enters:
-            print("진입 대상 없음.")
-            return []
 
         bought: list[str] = []
-        for w, d in enters:
-            if self.params.use_vol_sizing:
-                qty = vol_target_qty(
-                    price=d.price,
-                    daily_vol=d.daily_vol,
-                    capital=self.capital,
-                    target_vol_ratio=self.params.vol_target_ratio,
-                    max_ratio=self.params.vol_max_ratio,
-                    min_ratio=self.params.vol_min_ratio,
-                )
-            else:
-                alloc = self.capital / self.max_positions
-                qty = int(math.floor(alloc / d.price)) if d.price > 0 else 0
-            if qty <= 0:
-                continue
-            ok, odno = self._order(w.code, qty, side="buy")
-            if not ok:
-                continue  # 주문 실패/거부 → 포지션 기록 안 함
-            # 실제 체결가/수량으로 기록 (시장가라 주문가와 다를 수 있음)
-            fill_price, fill_qty = self._resolve_fill(odno, w.code, d.price, qty)
-            if not self.dry_run:  # dry-run은 부작용 없는 미리보기
-                self.store.open(w.code, trade_date, fill_price, fill_qty, name=w.name)
-                self._log_trade("buy", w.code, w.name, fill_qty, fill_price,
-                                reason=f"score {d.score:+.2f}")
-            bought.append(w.code)
-            print(f"  매수: {w.code} {w.name} {fill_qty}주 @ {fill_price:,.0f} "
-                  f"(score {d.score:+.2f}, vol {d.daily_vol:.1%})")
+        if self.track_slots:
+            # 트랙별로 남은 슬롯만큼만 진입 (이미 보유 중인 포지션도 트랙별로 카운트)
+            held_by_track: dict[str, int] = {}
+            for pos in self.store.positions.values():
+                t = pos.get("track", "")
+                held_by_track[t] = held_by_track.get(t, 0) + 1
+            taken: dict[str, int] = {}
+            for w, d in enters:
+                cap = self.track_slots.get(w.track, 0)
+                used = held_by_track.get(w.track, 0) + taken.get(w.track, 0)
+                if used >= cap:
+                    continue
+                if self._buy_one(w, d, trade_date):
+                    taken[w.track] = taken.get(w.track, 0) + 1
+                    bought.append(w.code)
+        else:
+            slots = self.max_positions - len(self.store.positions)
+            for w, d in enters[: max(0, slots)]:
+                if self._buy_one(w, d, trade_date):
+                    bought.append(w.code)
+        if not bought:
+            print("진입 대상 없음.")
         return bought
 
     # ---------------------------------------------------------------- 청산
