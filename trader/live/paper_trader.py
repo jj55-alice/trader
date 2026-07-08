@@ -68,13 +68,14 @@ class PositionStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(self.positions, ensure_ascii=False, indent=2))
 
-    def open(self, code, entry_date, entry_price, qty, name="") -> None:
+    def open(self, code, entry_date, entry_price, qty, name="", track="") -> None:
         self.positions[code] = {
             "name": name,
             "entry_date": entry_date.isoformat(),
             "entry_price": entry_price,
             "qty": qty,
             "high_water": entry_price,
+            "track": track,
         }
         self.save()
 
@@ -159,9 +160,8 @@ class PaperTrader:
         # 실제 체결가/수량으로 기록 (시장가라 주문가와 다를 수 있음)
         fill_price, fill_qty = self._resolve_fill(odno, w.code, d.price, qty)
         if not self.dry_run:  # dry-run은 부작용 없는 미리보기
-            self.store.open(w.code, trade_date, fill_price, fill_qty, name=w.name)
-            self.store.positions[w.code]["track"] = w.track  # 트랙 기록 (슬롯 배분용)
-            self.store.save()
+            self.store.open(w.code, trade_date, fill_price, fill_qty,
+                            name=w.name, track=w.track)  # 트랙 기록 (슬롯 배분용)
             self._log_trade("buy", w.code, w.name, fill_qty, fill_price,
                             reason=f"[{w.track}] score {d.score:+.2f}")
         print(f"  매수: {w.code} {w.name} {fill_qty}주 @ {fill_price:,.0f} "
@@ -199,6 +199,9 @@ class PaperTrader:
                 held_by_track[t] = held_by_track.get(t, 0) + 1
             taken: dict[str, int] = {}
             for w, d in enters:
+                # 트랙 미기록(레거시) 포지션도 있으므로 전체 한도를 별도로 backstop
+                if len(self.store.positions) + len(bought) >= self.max_positions:
+                    break
                 cap = self.track_slots.get(w.track, 0)
                 used = held_by_track.get(w.track, 0) + taken.get(w.track, 0)
                 if used >= cap:

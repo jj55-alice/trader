@@ -45,3 +45,30 @@ def test_run_entry_respects_per_track_slots(tmp_path):
     # 대형 2개(A,B), 중소형 2개(D,E) — C는 대형 슬롯 초과로 제외
     assert set(bought) == {"A", "B", "D", "E"}
     assert "C" not in bought
+
+
+def test_run_entry_single_pool_backward_compat(tmp_path):
+    """track_slots/track_params 미설정(기존 방식): max_positions 단일 풀로 점수순 진입."""
+    store = PositionStore(tmp_path / "pos.json")
+    store.positions["Z"] = {
+        "name": "z", "entry_date": "2025-06-01", "entry_price": 1000,
+        "qty": 1, "high_water": 1000,
+    }  # 이미 보유 중인 종목 (슬롯 1개 소진)
+    items = [
+        (WatchItem("A", "a"), _dec(True, 3.0)),
+        (WatchItem("B", "b"), _dec(True, 2.0)),
+        (WatchItem("C", "c"), _dec(True, 1.0)),
+        (WatchItem("D", "d"), _dec(True, 0.5)),
+        (WatchItem("Z", "z"), _dec(True, 5.0)),  # 이미 보유 중 -> 재매수 제외
+    ]
+    t = _StubTrader(
+        decisions=items,
+        client=None, params=StrategyParams(), capital=1e7,
+        max_positions=3, dry_run=True, store=store,
+        track_params=None, track_slots=None,
+    )
+    bought = t.run_entry([w for w, _ in items], date(2025, 6, 2))
+    # 보유중 Z 제외 후 점수 내림차순: A(3.0), B(2.0), C(1.0) — 남은 슬롯 2개(3-1)만큼만 진입
+    assert bought == ["A", "B"]
+    assert "Z" not in bought
+    assert "D" not in bought
