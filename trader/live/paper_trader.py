@@ -22,11 +22,12 @@ from pathlib import Path
 
 from trader.broker.kis import KISClient
 from trader.data.kis_loader import build_today_daydata, fetch_universe_info
-from trader.data.models import StockMeta
+from trader.data.models import DayData, StockMeta
 from trader.data.recorder import save_day
 from trader.strategy.params import StrategyParams
 from trader.strategy.sizer import vol_target_qty
 from trader.strategy.strategy import Decision, evaluate
+from trader.universe.track import classify_track, projected_value_from_day
 
 STATE_PATH = Path("data/positions.json")
 TRADE_LOG_PATH = Path("data/trades.jsonl")
@@ -111,6 +112,24 @@ class PaperTrader:
             return self.track_params[w.track]
         return self.params
 
+    def _reclassify_track(
+        self, w: WatchItem, day: DayData, float_cap: float
+    ) -> str | None:
+        """진입 시점의 당일 추정거래대금·유통시총으로 트랙을 다시 배정한다.
+
+        LARGE/SMALL 프로파일이 모두 있을 때만 동작한다. 어느 트랙에도 안 맞으면
+        None을 반환하고(호출부가 기존 트랙 유지 → 해당 프로파일 유니버스에서 자연 탈락).
+        """
+        if not (self.track_params
+                and "LARGE" in self.track_params
+                and "SMALL" in self.track_params):
+            return None
+        proj = projected_value_from_day(day, self.params.decision_time)
+        return classify_track(
+            float_cap, proj,
+            self.track_params["LARGE"], self.track_params["SMALL"],
+        )
+
     # ---------------------------------------------------------------- 진입
     def evaluate_watchlist(
         self, watchlist: list[WatchItem], trade_date: date, record: bool = True
@@ -129,6 +148,13 @@ class PaperTrader:
                 )
                 if record:
                     save_day(day)  # 분봉 히스토리 누적 (백테스트용)
+                # 트랙 재분류: 아침 스크리닝 트랙이 아니라 '오늘 실제' 유동성으로
+                # 다시 배정한다. 당일 유동성이 죽어 대형→중소형이 맞으면 중소형
+                # 프로파일로 평가해 진입 기회를 살린다. (프로파일 두 벌이 있을 때만)
+                eff = self._reclassify_track(w, day, float_cap)
+                if eff is not None:
+                    w.track = eff
+                p = self._params_for(w)
                 d = evaluate(day, p)
                 results.append((w, d))
                 self._log_signal(w.code, w.name, d)
@@ -150,7 +176,12 @@ class PaperTrader:
                 min_ratio=p.vol_min_ratio,
             )
         else:
-            alloc = self.capital / self.max_positions
+            # 균등배분: 실제로 채울 수 있는 최대 동시 포지션 수로 자본을 나눈다.
+            # 트랙 슬롯이 있으면 (슬롯 합, max_positions) 중 작은 값이 실제 상한.
+            denom = self.max_positions
+            if self.track_slots:
+                denom = min(self.max_positions, sum(self.track_slots.values()))
+            alloc = self.capital / denom if denom > 0 else 0.0
             qty = int(math.floor(alloc / d.price)) if d.price > 0 else 0
         if qty <= 0:
             return False

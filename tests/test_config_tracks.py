@@ -34,3 +34,18 @@ def test_load_track_params_yaml_override(tmp_path):
     assert profiles["LARGE"].hold_days == 2
     assert profiles["SMALL"].min_trading_value == 120
     assert profiles["SMALL"].require_recover_after_break is True
+
+
+def test_load_trading_config_track_slots_default(tmp_path):
+    from trader.config import load_trading_config
+    cfg = load_trading_config(tmp_path / "none.yaml")
+    assert cfg["track_slots"] == {"LARGE": 3, "SMALL": 2}
+
+
+def test_load_trading_config_track_slots_override(tmp_path):
+    from trader.config import load_trading_config
+    y = tmp_path / "settings.yaml"
+    y.write_text("trading:\n  max_positions: 4\n  track_slots:\n    LARGE: 1\n    SMALL: 3\n")
+    cfg = load_trading_config(y)
+    assert cfg["max_positions"] == 4
+    assert cfg["track_slots"] == {"LARGE": 1, "SMALL": 3}

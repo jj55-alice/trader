@@ -66,6 +66,10 @@ tracks:
 trading:
   capital: 10000000       # 운용 자금(원)
   max_positions: 5        # 동시 보유 최대 종목 수
+  # 트랙별 동시 보유 슬롯 (합을 max_positions와 같게 두는 것을 권장)
+  track_slots:
+    LARGE: 3
+    SMALL: 2
 
 # 사전 선별한 모니터링 종목. float_ratio=유통비율(모르면 1.0 = 상장시총 그대로 사용).
 watchlist:

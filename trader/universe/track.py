@@ -7,6 +7,9 @@
 
 from __future__ import annotations
 
+from datetime import time
+
+from trader.data.models import DayData
 from trader.strategy.params import StrategyParams
 
 SESSION_MINUTES = 390  # 09:00~15:30 정규장
@@ -19,6 +22,26 @@ def projected_trading_value(
     if elapsed_minutes <= 0:
         return cum_value
     return cum_value * session_minutes / elapsed_minutes
+
+
+def projected_value_from_day(day: DayData, decision_time: time) -> float:
+    """DayData의 decision_time까지 분봉으로 종일 추정 거래대금을 계산한다.
+
+    evaluate()가 유니버스 검사에 쓰는 값과 동일한 규칙(첫~마지막 판단 분봉의
+    경과 분수로 선형 환산)이며, 트랙 재분류(라이브 진입 시점)에서 재사용한다.
+    """
+    cum = 0.0
+    first_ts = None
+    last_ts = None
+    for bar in day.bars:
+        if bar.ts.time() > decision_time:
+            break
+        if first_ts is None:
+            first_ts = bar.ts
+        last_ts = bar.ts
+        cum += bar.value
+    elapsed = (last_ts - first_ts).total_seconds() / 60.0 if first_ts and last_ts else 0.0
+    return projected_trading_value(cum, elapsed)
 
 
 def _fits(profile: StrategyParams, float_cap: float, value: float) -> bool:

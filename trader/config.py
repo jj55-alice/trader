@@ -155,7 +155,12 @@ def load_watchlist(path: Path = DEFAULT_PATH) -> list[WatchItem]:
 
 def load_trading_config(path: Path = DEFAULT_PATH) -> dict:
     t = _load_yaml(path).get("trading", {}) or {}
+    slots = t.get("track_slots") or {"LARGE": 3, "SMALL": 2}
+    track_slots = {str(k): int(v) for k, v in slots.items()}
     return {
         "capital": float(t.get("capital", 10_000_000)),
         "max_positions": int(t.get("max_positions", 5)),
+        # 트랙별 동시 보유 슬롯. 합이 max_positions와 같도록 설정하는 것을 권장
+        # (합 > max_positions면 전체 한도가 우선, 합 < max_positions면 슬롯이 우선).
+        "track_slots": track_slots,
     }

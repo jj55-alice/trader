@@ -132,3 +132,45 @@ def test_run_entry_single_pool_backward_compat(tmp_path):
     assert bought == ["A", "B"]
     assert "Z" not in bought
     assert "D" not in bought
+
+
+# ── #2 진입 시점 트랙 재분류 ──────────────────────────────────────────────────
+
+def _day_with_projected_value(total_value_per_bar: float, n_bars: int, float_cap: float):
+    """decision_time(15:00)까지 n_bars 분봉, 봉당 거래대금 동일한 DayData."""
+    from datetime import datetime, time, timedelta
+    from trader.data.models import DailyContext, DayData, MinuteBar, StockMeta
+    start = datetime.combine(date(2025, 6, 2), time(9, 0))
+    bars = [MinuteBar(start + timedelta(minutes=i), 10000, 10010, 9990, 10000, 100,
+                      total_value_per_bar) for i in range(n_bars)]
+    meta = StockMeta("000000", "테스트", float_market_cap=float_cap)
+    daily = DailyContext(trade_date=date(2025, 6, 2), prev_close=10000,
+                         ma5=10000, ma20=9900, ma60=9800)
+    return DayData(meta=meta, trade_date=date(2025, 6, 2), bars=bars, daily=daily)
+
+
+def _tracks():
+    LARGE = StrategyParams(min_trading_value=500, min_float_cap=3000, max_float_cap=15000)
+    SMALL = StrategyParams(min_trading_value=150, min_float_cap=500, max_float_cap=3000)
+    return {"LARGE": LARGE, "SMALL": SMALL}
+
+
+def test_reclassify_large_to_small_on_weak_day(tmp_path):
+    # 유통시총 1500억(SMALL 창) + 오늘 추정거래대금 ~200억 → SMALL로 재분류
+    t = PaperTrader(client=None, params=StrategyParams(), capital=1e7,
+                    dry_run=True, store=PositionStore(tmp_path / "p.json"),
+                    track_params=_tracks(), track_slots={"LARGE": 3, "SMALL": 2})
+    # 360분 × 봉당 0.5억 = 누적 180억 → 종일추정 195억 (SMALL 하한 150 통과, LARGE 500 미달)
+    day = _day_with_projected_value(0.5, 360, float_cap=1500)
+    w = WatchItem("000000", "테스트", track="LARGE")  # 아침엔 LARGE로 태깅됐다고 가정
+    eff = t._reclassify_track(w, day, float_cap=1500)
+    assert eff == "SMALL"
+
+
+def test_reclassify_none_without_track_params(tmp_path):
+    t = PaperTrader(client=None, params=StrategyParams(), capital=1e7,
+                    dry_run=True, store=PositionStore(tmp_path / "p.json"),
+                    track_params=None, track_slots=None)
+    day = _day_with_projected_value(0.5, 360, float_cap=1500)
+    w = WatchItem("000000", "테스트", track="LARGE")
+    assert t._reclassify_track(w, day, float_cap=1500) is None
