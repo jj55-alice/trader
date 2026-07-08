@@ -14,6 +14,7 @@ from trader.strategy.params import StrategyParams
 from trader.strategy.rules import IntradayState
 from trader.strategy.sizer import intraday_vol
 from trader.universe.filter import passes_universe
+from trader.universe.track import projected_trading_value
 
 
 @dataclass
@@ -37,9 +38,14 @@ def evaluate(day: DayData, params: StrategyParams) -> Decision:
     # 정보만 사용한다 (이후 봉은 미래 데이터 누수가 되므로 제외).
     decision_price = day.open_price
     decision_bars = []
+    first_ts = None
+    last_ts = None
     for bar in day.bars:
         if bar.ts.time() > params.decision_time:
             break
+        if first_ts is None:
+            first_ts = bar.ts
+        last_ts = bar.ts
         state.update(bar)
         decision_price = bar.close
         decision_bars.append(bar)
@@ -49,8 +55,13 @@ def evaluate(day: DayData, params: StrategyParams) -> Decision:
 
     reasons: list[str] = []
 
+    # 측정 불일치 제거: 누적 거래대금을 정규장 종일치로 환산해 검사
+    # (아침 스크리닝과 같은 잣대를 쓰기 위함)
+    elapsed_min = (last_ts - first_ts).total_seconds() / 60.0 if first_ts and last_ts else 0.0
+    proj_value = projected_trading_value(state.cum_value, elapsed_min)
+
     # ---- Rule 7: 유니버스 (거래대금/유통시총) ----
-    ok_univ, why = passes_universe(day.meta, state.cum_value, params)
+    ok_univ, why = passes_universe(day.meta, proj_value, params)
     if not ok_univ:
         reasons.append(why)
         return Decision(False, 0.0, decision_price, vol, reasons)
