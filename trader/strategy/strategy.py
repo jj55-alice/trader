@@ -135,6 +135,6 @@ def evaluate(day: DayData, params: StrategyParams) -> Decision:
         reasons.append(
             f"확신도 부족: score {score:.2f} <= {params.min_score_to_enter}"
         )
-        return Decision(False, score, decision_price, reasons)
+        return Decision(False, score, decision_price, vol, reasons)
 
     return Decision(True, score, decision_price, vol, reasons)

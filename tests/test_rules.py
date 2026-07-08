@@ -167,3 +167,15 @@ def test_net_sell_blocks_when_enabled():
     d = evaluate(day, params)
     assert d.enter is False
     assert any("순매도" in r and "차단" in r for r in d.reasons)
+
+
+def test_min_score_branch_returns_numeric_daily_vol():
+    import dataclasses
+    # min_score_to_enter>0 미달 분기의 Decision이 daily_vol(float)을 유지하고
+    # reasons를 버리지 않는지 회귀 검증 (인자 누락 버그 방지).
+    params = dataclasses.replace(PARAMS, min_score_to_enter=5.0)  # 사실상 도달 불가
+    day = _day(_full_session(BREAK_RECOVER))
+    d = evaluate(day, params)
+    assert d.enter is False
+    assert isinstance(d.daily_vol, float)   # reasons(list)가 슬롯을 침범하면 안 됨
+    assert any("확신도 부족" in r for r in d.reasons)
