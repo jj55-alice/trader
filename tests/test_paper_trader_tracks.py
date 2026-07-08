@@ -85,6 +85,28 @@ def test_run_entry_live_mode_no_double_count(tmp_path):
     assert len(store.positions) == 4
 
 
+def test_run_entry_untracked_items_not_capped_to_zero(tmp_path):
+    """track_slots가 설정돼 있어도, track_slots에 없는 트랙(예: 미태깅 수동
+    워치리스트의 track="")은 트랙별 한도 0으로 취급되어 스킵되면 안 되고,
+    전체 한도(max_positions) 안에서 정상 진입해야 한다."""
+    store = PositionStore(tmp_path / "pos.json")
+    items = [
+        (WatchItem("A", "a", track=""), _dec(True, 3.0)),
+        (WatchItem("B", "b", track=""), _dec(True, 2.0)),
+        (WatchItem("C", "c", track=""), _dec(True, 1.0)),
+    ]
+    t = _StubTrader(
+        decisions=items,
+        client=None, params=StrategyParams(), capital=1e7,
+        max_positions=2, dry_run=True, store=store,
+        track_slots={"LARGE": 2, "SMALL": 2},
+    )
+    bought = t.run_entry([w for w, _ in items], date(2025, 6, 2))
+    # 트랙 미태깅 종목도 전체 backstop(max_positions=2)까지는 점수순으로 진입한다
+    assert bought == ["A", "B"]
+    assert "C" not in bought
+
+
 def test_run_entry_single_pool_backward_compat(tmp_path):
     """track_slots/track_params 미설정(기존 방식): max_positions 단일 풀로 점수순 진입."""
     store = PositionStore(tmp_path / "pos.json")

@@ -206,10 +206,14 @@ class PaperTrader:
                 # 트랙 미기록(레거시) 포지션도 있으므로 전체 한도를 별도로 backstop
                 if held_start + len(bought) >= self.max_positions:
                     break
-                cap = self.track_slots.get(w.track, 0)
-                used = held_by_track.get(w.track, 0) + taken.get(w.track, 0)
-                if used >= cap:
-                    continue
+                # track_slots에 없는 트랙(미태깅/수동 워치리스트 등)은 트랙별 한도를
+                # 적용하지 않고 전체 한도(backstop)로만 걸러낸다. 그렇지 않으면
+                # cap=0으로 취급되어 미태깅 종목이 항상 스킵되는 버그가 생긴다.
+                cap = self.track_slots.get(w.track)
+                if cap is not None:
+                    used = held_by_track.get(w.track, 0) + taken.get(w.track, 0)
+                    if used >= cap:
+                        continue
                 if self._buy_one(w, d, trade_date):
                     taken[w.track] = taken.get(w.track, 0) + 1
                     bought.append(w.code)
