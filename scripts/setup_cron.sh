@@ -8,6 +8,8 @@
 #   - cron 은 이 머신의 로컬 시간대로 동작한다. KST(한국시간) 환경이어야 한다.
 #   - 기본은 dry-run(주문 미전송). 실제 모의주문을 내려면 아래 ENTRY/EXIT 줄에
 #     ' --execute' 를 추가하도록 이 스크립트를 수정한 뒤 재실행하라.
+#   - 이중 트랙 진입 도입 후, dry-run 으로 대형/중소형 양쪽 ENTER 를
+#     signals.jsonl 로 확인한 뒤에만 --execute 로 전환하라.
 
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"

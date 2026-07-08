@@ -20,6 +20,7 @@ import dataclasses
 
 from trader import config
 from trader.broker.kis import KISClient
+from trader.config import load_track_params
 from trader.universe.screener import screen, to_watchlist
 
 
@@ -43,16 +44,17 @@ def main() -> None:
           f"유통시총 {params.min_float_cap:.0f}~{params.max_float_cap:.0f}억, "
           f"float_ratio={args.float_ratio}\n")
 
-    results = screen(quote_client, params, float_ratio=args.float_ratio)
+    profiles = load_track_params()
+    results = screen(quote_client, profiles["LARGE"], profiles["SMALL"], float_ratio=args.float_ratio)
     if not results:
         print("조건을 만족하는 종목이 없습니다.")
         print("(모의투자 도메인은 가격이 실거래와 다를 수 있어 시총 필터가 어긋날 수 있음)")
         return
 
-    print(f"{'종목':<16} {'거래대금':>10} {'유통시총':>10} {'현재가':>10}")
-    print("-" * 52)
+    print(f"{'종목':<16} {'트랙':<6} {'거래대금':>10} {'유통시총':>10} {'현재가':>10}")
+    print("-" * 58)
     for r in results:
-        print(f"{r.name[:14]:<16} {r.trading_value:>9.0f}억 "
+        print(f"{r.name[:14]:<16} {r.track:<6} {r.trading_value:>9.0f}억 "
               f"{r.float_cap:>9.0f}억 {r.price:>9,.0f}")
 
     if not args.no_save:
