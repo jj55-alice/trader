@@ -79,6 +79,41 @@ def load_strategy_params(path: Path = DEFAULT_PATH) -> StrategyParams:
     return dataclasses.replace(base, **overrides)
 
 
+# 트랙 폴백 기본값 (스펙 제안값)
+_TRACK_DEFAULTS = {
+    "large": {"min_trading_value": 500, "min_float_cap": 3000, "max_float_cap": 15000,
+              "require_recover_after_break": False, "hold_days": 2},
+    "small": {"min_trading_value": 150, "min_float_cap": 500, "max_float_cap": 3000,
+              "require_recover_after_break": True, "hold_days": 1},
+}
+
+
+def _apply_overrides(base: StrategyParams, ov: dict) -> StrategyParams:
+    fields = {f.name for f in dataclasses.fields(base)}
+    clean = {}
+    for k, v in ov.items():
+        if k not in fields:
+            continue
+        if k == "decision_time":
+            hh, mm = str(v).split(":")
+            clean[k] = time(int(hh), int(mm))
+        else:
+            clean[k] = v
+    return dataclasses.replace(base, **clean)
+
+
+def load_track_params(path: Path = DEFAULT_PATH) -> dict[str, StrategyParams]:
+    """대형/중소형 트랙 프로파일 로드. 베이스=strategy 블록, 트랙별 오버라이드."""
+    base = load_strategy_params(path)
+    tracks = (_load_yaml(path).get("tracks", {}) or {})
+    out: dict[str, StrategyParams] = {}
+    for key, up in (("LARGE", "large"), ("SMALL", "small")):
+        ov = dict(_TRACK_DEFAULTS[up])          # 폴백 기본
+        ov.update(tracks.get(up, {}) or {})     # yaml 오버라이드 우선
+        out[key] = _apply_overrides(base, ov)
+    return out
+
+
 WATCHLIST_JSON = Path("data/watchlist.json")
 
 

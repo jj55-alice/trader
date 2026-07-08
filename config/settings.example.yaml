@@ -48,6 +48,21 @@ strategy:
   take_profit_pct: 0.05    # 익절 +5%
   trailing_pct: 0.0        # 트레일링 스탑 (고점 대비)
 
+# 이중 트랙 진입: 유동성 구간별로 유니버스·규칙을 분리
+tracks:
+  large:              # 대형(보수·지지)
+    min_trading_value: 500     # 억원 (종일 추정 기준)
+    min_float_cap: 3000
+    max_float_cap: 15000
+    require_recover_after_break: false
+    hold_days: 2
+  small:              # 중소형(공격·돌파)
+    min_trading_value: 150
+    min_float_cap: 500
+    max_float_cap: 3000
+    require_recover_after_break: true   # 시가 재돌파(세력) 필수
+    hold_days: 1
+
 trading:
   capital: 10000000       # 운용 자금(원)
   max_positions: 5        # 동시 보유 최대 종목 수
