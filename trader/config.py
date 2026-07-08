@@ -124,7 +124,10 @@ def save_watchlist(items: list[WatchItem], path: Path = WATCHLIST_JSON) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps(
-            [{"code": w.code, "name": w.name, "float_ratio": w.float_ratio} for w in items],
+            [
+                {"code": w.code, "name": w.name, "float_ratio": w.float_ratio, "track": w.track}
+                for w in items
+            ],
             ensure_ascii=False,
             indent=2,
         )
@@ -144,6 +147,7 @@ def load_watchlist(path: Path = DEFAULT_PATH) -> list[WatchItem]:
             code=str(it["code"]),
             name=it.get("name", str(it["code"])),
             float_ratio=float(it.get("float_ratio", 1.0)),
+            track=str(it.get("track", "")),
         )
         for it in items
     ]

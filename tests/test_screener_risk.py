@@ -51,11 +51,46 @@ def test_screen_filters_cap_value_and_etf():
         # 탈락: ETF (이름 제외)
         _row("122630", "KODEX 레버리지", 10000, 20_000_000, int(900e8)),
     ]
-    res = screen(FakeClient(rank_rows=rows), StrategyParams(), rankings=("3",))
+    res = screen(FakeClient(rank_rows=rows), StrategyParams(), StrategyParams(), rankings=("3",))
     codes = {r.code for r in res}
     assert codes == {"100000"}
     assert res[0].trading_value == 600.0
     assert res[0].market_cap == 2000.0
+
+
+class _FakeClient:
+    def __init__(self, rows):
+        self._rows = rows
+    def volume_rank(self, blng):
+        return self._rows
+
+
+def _row2(code, name, price, shares, trval_won):
+    return {"mksc_shrn_iscd": code, "hts_kor_isnm": name,
+            "stck_prpr": price, "lstn_stcn": shares, "acml_tr_pbmn": trval_won}
+
+
+def test_screen_tags_tracks():
+    from trader.universe.screener import ScreenResult, screen, to_watchlist
+
+    LARGE = StrategyParams(min_trading_value=500, min_float_cap=3000, max_float_cap=15000)
+    SMALL = StrategyParams(min_trading_value=150, min_float_cap=500, max_float_cap=3000)
+    EOK = 1e8
+    rows = [
+        # 대형: 시총 8000억, 거래대금 600억
+        _row2("111", "대형종목", 10000, int(8000*EOK/10000), 600*EOK),
+        # 중소형: 시총 1500억, 거래대금 200억
+        _row2("222", "중소형종목", 5000, int(1500*EOK/5000), 200*EOK),
+        # 탈락: 거래대금 100억(중소형 하한 미달)
+        _row2("333", "미달종목", 3000, int(1000*EOK/3000), 100*EOK),
+    ]
+    results = screen(_FakeClient(rows), LARGE, SMALL, rankings=("3",))
+    by_code = {r.code: r for r in results}
+    assert by_code["111"].track == "LARGE"
+    assert by_code["222"].track == "SMALL"
+    assert "333" not in by_code
+    wl = to_watchlist(results)
+    assert {w.code: w.track for w in wl} == {"111": "LARGE", "222": "SMALL"}
 
 
 def test_sessions_between_skips_weekends():

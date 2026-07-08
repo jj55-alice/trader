@@ -52,6 +52,7 @@ class WatchItem:
     code: str
     name: str
     float_ratio: float = 1.0  # 유통비율 (모르면 1.0 = 상장시총 그대로)
+    track: str = ""  # 스크리너 배정 트랙 ("LARGE"/"SMALL"), 없으면 ""
 
 
 class PositionStore:

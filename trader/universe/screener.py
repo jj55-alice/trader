@@ -38,6 +38,7 @@ class ScreenResult:
     market_cap: float  # 상장시총 (억원)
     float_cap: float  # 유통시총 근사 (억원)
     price: float
+    track: str = ""  # 배정 트랙 ("LARGE"/"SMALL")
 
 
 def _is_excluded(name: str) -> bool:
@@ -47,11 +48,14 @@ def _is_excluded(name: str) -> bool:
 
 def screen(
     client: KISClient,
-    params: StrategyParams,
+    large: StrategyParams,
+    small: StrategyParams,
     float_ratio: float = 1.0,
     rankings: tuple[str, ...] = ("3", "4"),
 ) -> list[ScreenResult]:
-    """랭킹 풀을 모아 유니버스 조건으로 필터링. 거래대금 내림차순 반환."""
+    """랭킹 풀을 모아 트랙별 유니버스로 분류. 거래대금 내림차순."""
+    from trader.universe.track import classify_track
+
     pool: dict[str, dict] = {}
     for blng in rankings:
         try:
@@ -72,15 +76,14 @@ def screen(
         trval = float(r.get("acml_tr_pbmn", 0) or 0) / EOK
         mktcap = price * shares / EOK
         float_cap = mktcap * float_ratio
-        if trval < params.min_trading_value:
+        track = classify_track(float_cap, trval, large, small)
+        if track is None:
             continue
-        if not (params.min_float_cap <= float_cap <= params.max_float_cap):
-            continue
-        results.append(ScreenResult(code, name, trval, mktcap, float_cap, price))
+        results.append(ScreenResult(code, name, trval, mktcap, float_cap, price, track))
 
     results.sort(key=lambda x: x.trading_value, reverse=True)
     return results
 
 
 def to_watchlist(results: list[ScreenResult], float_ratio: float = 1.0) -> list[WatchItem]:
-    return [WatchItem(r.code, r.name, float_ratio=float_ratio) for r in results]
+    return [WatchItem(r.code, r.name, float_ratio=float_ratio, track=r.track) for r in results]
