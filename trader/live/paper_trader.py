@@ -193,6 +193,10 @@ class PaperTrader:
         bought: list[str] = []
         if self.track_slots:
             # 트랙별로 남은 슬롯만큼만 진입 (이미 보유 중인 포지션도 트랙별로 카운트)
+            # 루프 시작 전에 스냅샷을 떠 둔다: 라이브 모드에서는 _buy_one -> store.open()이
+            # self.store.positions를 즉시 늘리므로, 루프 중 매번 다시 읽으면 bought와
+            # 이중 카운트되어 max_positions의 절반 정도에서 조기 break 하는 버그가 생긴다.
+            held_start = len(self.store.positions)
             held_by_track: dict[str, int] = {}
             for pos in self.store.positions.values():
                 t = pos.get("track", "")
@@ -200,7 +204,7 @@ class PaperTrader:
             taken: dict[str, int] = {}
             for w, d in enters:
                 # 트랙 미기록(레거시) 포지션도 있으므로 전체 한도를 별도로 backstop
-                if len(self.store.positions) + len(bought) >= self.max_positions:
+                if held_start + len(bought) >= self.max_positions:
                     break
                 cap = self.track_slots.get(w.track, 0)
                 used = held_by_track.get(w.track, 0) + taken.get(w.track, 0)

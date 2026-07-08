@@ -47,6 +47,44 @@ def test_run_entry_respects_per_track_slots(tmp_path):
     assert "C" not in bought
 
 
+class _LiveBuyStubTrader(PaperTrader):
+    """evaluate_watchlist를 스텁하고, _buy_one을 실제 라이브 매수처럼
+    store.positions를 즉시 채우도록 오버라이드해 라이브 모드의 이중 카운트
+    버그(글로벌 backstop이 len(store.positions)+len(bought)를 매 반복 다시
+    읽어 조기 break하던 문제)를 재현/검증한다."""
+    def __init__(self, decisions, **kw):
+        super().__init__(**kw)
+        self._decisions = decisions
+    def evaluate_watchlist(self, watchlist, trade_date, record=True):
+        return self._decisions
+    def _buy_one(self, w, d, trade_date):
+        self.store.open(w.code, trade_date, d.price, 1, name=w.name, track=w.track)
+        return True
+
+
+def test_run_entry_live_mode_no_double_count(tmp_path):
+    """라이브 모드(dry_run=False)에서 store.open()이 매수마다 positions를
+    즉시 늘려도, 글로벌 backstop이 이를 bought와 이중 카운트해 max_positions의
+    절반에서 조기 종료하지 않고 정확히 한도까지 매수해야 한다."""
+    store = PositionStore(tmp_path / "pos.json")
+    items = [
+        (WatchItem("A", "a", track="LARGE"), _dec(True, 5.0)),
+        (WatchItem("B", "b", track="LARGE"), _dec(True, 4.0)),
+        (WatchItem("C", "c", track="SMALL"), _dec(True, 3.0)),
+        (WatchItem("D", "d", track="SMALL"), _dec(True, 2.0)),
+    ]
+    t = _LiveBuyStubTrader(
+        decisions=items,
+        client=None, params=StrategyParams(), capital=1e7,
+        max_positions=4, dry_run=False, store=store,
+        track_slots={"LARGE": 2, "SMALL": 2},
+    )
+    bought = t.run_entry([w for w, _ in items], date(2025, 6, 2))
+    assert bought == ["A", "B", "C", "D"]
+    assert len(bought) == 4
+    assert len(store.positions) == 4
+
+
 def test_run_entry_single_pool_backward_compat(tmp_path):
     """track_slots/track_params 미설정(기존 방식): max_positions 단일 풀로 점수순 진입."""
     store = PositionStore(tmp_path / "pos.json")
