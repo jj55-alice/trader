@@ -47,11 +47,22 @@ def main() -> None:
     ap.add_argument("--max", type=int, default=120, help="랭킹 풀 최대 종목 수")
     ap.add_argument("--trades", type=int, default=12)
     ap.add_argument("--sweep", action="store_true", help="파라미터 민감도 비교표 출력")
+    ap.add_argument("--min-cap", type=float, default=None,
+                    help="유통시총 하한 억원 덮어쓰기 (기본: settings 값)")
+    ap.add_argument("--max-cap", type=float, default=None,
+                    help="유통시총 상한 억원 덮어쓰기 (기본: settings 값)")
     args = ap.parse_args()
 
+    import dataclasses as _dc
     cfg = config.load_kis_config()
     params = config.load_strategy_params()
-    client = KISClient(cfg)
+    if args.min_cap is not None:
+        params = _dc.replace(params, min_float_cap=args.min_cap)
+    if args.max_cap is not None:
+        params = _dc.replace(params, max_float_cap=args.max_cap)
+    # 시세/일봉 조회는 실거래 도메인으로 (모의투자 도메인은 시총 계산이 어긋남)
+    real_cfg = _dc.replace(cfg, paper=False)
+    client = KISClient(real_cfg)
     client.issue_token()
 
     if args.codes:
@@ -103,20 +114,51 @@ def main() -> None:
 
     if args.sweep:
         import dataclasses
-        print("\n=== 파라미터 민감도 (같은 데이터, 임계값만 변경) ===")
-        print(f"{'설정':<40} {'거래':>4} {'승률':>6} {'복리':>8} {'PF':>5}")
-        print("-" * 66)
-        variants = []
+        import math
+
+        def _pf(v):
+            return "∞" if math.isinf(v) else f"{v:.2f}"
+
+        print("\n=== 파라미터 민감도 ① 보유기간 × 변동성 임계값 ===")
+        print(f"{'설정':<44} {'거래':>4} {'승률':>6} {'복리':>8} {'PF':>5} {'Sharpe':>7} {'MDD':>6}")
+        print("-" * 78)
         for hd in (1, 2):
             for vol in (0.01, 0.02, 0.03):
-                variants.append({"hold_days": hd, "min_first30_volatility": vol})
-        for ov in variants:
+                ov = {"hold_days": hd, "min_first30_volatility": vol}
+                p = dataclasses.replace(params, **ov)
+                m = metrics.compute(run_daily_backtest(data, p))
+                label = f"hold={hd}일, vol≥{vol:.0%}"
+                print(f"{label:<44} {m.n_trades:>4} {m.win_rate:>6.1%} "
+                      f"{m.total_return_compound:>+8.1%} {_pf(m.profit_factor):>5} "
+                      f"{m.sharpe:>+7.2f} {m.max_drawdown:>6.1%}")
+
+        print("\n=== 파라미터 민감도 ② 유통시총 범위 (유니버스 완화 실험) ===")
+        print(f"{'설정':<44} {'거래':>4} {'승률':>6} {'복리':>8} {'PF':>5} {'Sharpe':>7} {'MDD':>6}")
+        print("-" * 78)
+        cap_variants = [
+            (500,  2000,  "소형: 500~2000억"),
+            (1000, 3000,  "기본: 1000~3000억"),
+            (500,  5000,  "완화: 500~5000억"),
+            (200,  10000, "대폭완화: 200~1만억"),
+        ]
+        for mn, mx, label in cap_variants:
+            p = dataclasses.replace(params, min_float_cap=mn, max_float_cap=mx)
+            m = metrics.compute(run_daily_backtest(data, p))
+            print(f"{label:<44} {m.n_trades:>4} {m.win_rate:>6.1%} "
+                  f"{m.total_return_compound:>+8.1%} {_pf(m.profit_factor):>5} "
+                  f"{m.sharpe:>+7.2f} {m.max_drawdown:>6.1%}")
+
+        print("\n=== 파라미터 민감도 ③ min_score_to_enter (진입 문턱) ===")
+        print(f"{'설정':<44} {'거래':>4} {'승률':>6} {'복리':>8} {'PF':>5} {'Sharpe':>7} {'MDD':>6}")
+        print("-" * 78)
+        for score_thr in (0.0, 0.5, 1.0, 1.3):
+            ov = {"min_score_to_enter": score_thr}
             p = dataclasses.replace(params, **ov)
             m = metrics.compute(run_daily_backtest(data, p))
-            label = f"hold_days={ov['hold_days']}, vol≥{ov['min_first30_volatility']:.0%}"
-            pf = "inf" if m.profit_factor == float("inf") else f"{m.profit_factor:.2f}"
-            print(f"{label:<40} {m.n_trades:>4} {m.win_rate:>6.1%} "
-                  f"{m.total_return_compound:>+8.1%} {pf:>5}")
+            label = f"min_score≥{score_thr}"
+            print(f"{label:<44} {m.n_trades:>4} {m.win_rate:>6.1%} "
+                  f"{m.total_return_compound:>+8.1%} {_pf(m.profit_factor):>5} "
+                  f"{m.sharpe:>+7.2f} {m.max_drawdown:>6.1%}")
 
 
 if __name__ == "__main__":

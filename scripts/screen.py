@@ -16,6 +16,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import dataclasses
+
 from trader import config
 from trader.broker.kis import KISClient
 from trader.universe.screener import screen, to_watchlist
@@ -30,15 +32,18 @@ def main() -> None:
 
     cfg = config.load_kis_config()
     params = config.load_strategy_params()
-    client = KISClient(cfg)
-    client.issue_token()
 
-    print(f"[{'모의투자' if cfg.paper else '실거래'}] 스크리닝 중...")
+    # 시세/랭킹 조회는 실거래 도메인으로 — 모의투자 도메인은 가격이 달라 시총 필터가 어긋남
+    real_cfg = dataclasses.replace(cfg, paper=False)
+    quote_client = KISClient(real_cfg)
+    quote_client.issue_token()
+
+    print(f"[시세조회: 실거래 도메인 / 주문: {'모의투자' if cfg.paper else '실거래'}] 스크리닝 중...")
     print(f"조건: 거래대금 ≥ {params.min_trading_value:.0f}억, "
           f"유통시총 {params.min_float_cap:.0f}~{params.max_float_cap:.0f}억, "
           f"float_ratio={args.float_ratio}\n")
 
-    results = screen(client, params, float_ratio=args.float_ratio)
+    results = screen(quote_client, params, float_ratio=args.float_ratio)
     if not results:
         print("조건을 만족하는 종목이 없습니다.")
         print("(모의투자 도메인은 가격이 실거래와 다를 수 있어 시총 필터가 어긋날 수 있음)")

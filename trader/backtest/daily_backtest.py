@@ -54,6 +54,19 @@ def evaluate_daily(
         why = "시가 지지"
     if ctx.is_aligned:
         score += params.score_aligned_ma
+
+    # 멀티팩터: 장기 모멘텀 (종가 vs MA60)
+    if params.use_factor_vs_ma60 and ctx.ma60 > 0:
+        vs_ma60 = c / ctx.ma60 - 1.0
+        if vs_ma60 >= params.factor_vs_ma60_min:
+            score += params.score_vs_ma60
+
+    # 멀티팩터: 단기 가속 (MA5 vs MA20)
+    if params.use_factor_ma_accel and ctx.ma20 > 0:
+        accel = ctx.ma5 / ctx.ma20 - 1.0
+        if accel >= params.factor_ma_accel_min:
+            score += params.score_ma_accel
+
     if params.min_score_to_enter > 0 and score <= params.min_score_to_enter:
         return False, score, "확신도 부족"
     return True, score, why

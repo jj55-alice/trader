@@ -81,6 +81,14 @@ PAGE_HTML = r"""<!doctype html>
     </tr></thead><tbody></tbody></table>
     <div class="empty" id="trades-empty" hidden>체결 내역 없음</div>
   </div>
+
+  <div class="card" style="grid-column:1/-1">
+    <h2>평가 이력 (진입 시도 기록)</h2>
+    <table id="sighist"><thead><tr>
+      <th>시각</th><th>종목</th><th>판정</th><th>점수</th><th>가격</th><th>변동성</th><th>이유</th>
+    </tr></thead><tbody></tbody></table>
+    <div class="empty" id="sighist-empty" hidden>평가 이력 없음 (paper_trade.py entry 실행 후 기록됨)</div>
+  </div>
 </div>
 <footer>status 7초 · signals 90초 자동 갱신 · 가격은 모의투자 도메인 기준일 수 있음</footer>
 
@@ -123,6 +131,17 @@ async function loadStatus() {
       +'<td>'+(t.name||t.code)+'</td><td>'+won(t.qty)+'</td><td>'+won(t.price)+'</td>'
       +'<td class="'+cls(t.return)+'">'+(t.return!=null?pct(t.return):'-')+'</td>'
       +'<td class="mut">'+(t.reason||'')+'</td>');
+    fill('sighist', s.signal_history||[], r => {
+      const allReasons = (r.reasons||[]).join(' · ');
+      const lastReason = (r.reasons||[]).slice(-1)[0] || '';
+      return '<td class="mut">'+(r.ts||'').replace('T',' ')+'</td>'
+        +'<td>'+r.name+'<span class="mut"> '+r.code+'</span></td>'
+        +'<td><span class="tag '+(r.enter?'enter':'skip')+'">'+(r.enter?'✓ 진입':'✗ 보류')+'</span></td>'
+        +'<td class="'+(r.score>0?'up':'mut')+'">'+(r.score>=0?'+':'')+r.score.toFixed(2)+'</td>'
+        +'<td>'+won(r.price)+'</td>'
+        +'<td class="mut">'+(r.daily_vol?(100*r.daily_vol).toFixed(1)+'%':'-')+'</td>'
+        +'<td class="mut" style="text-align:left;max-width:320px;overflow:hidden;text-overflow:ellipsis" title="'+allReasons+'">'+lastReason+'</td>';
+    });
   } catch(e) { document.getElementById('ts').textContent = '오류: '+e; }
 }
 

@@ -35,16 +35,16 @@ EXEC=""
 MODE="dry-run(미리보기)"
 case " $* " in *" --execute "*) EXEC=" --execute"; MODE="실제 모의주문"; ;; esac
 
-block="$MARKER
-# 08:40 장 전 자동 스크리닝 → watchlist 생성
-40 8 * * 1-5 cd $REPO && $PY scripts/screen.py >> logs/screen.log 2>&1
-# 09:01~14:58 3분마다 실시간 손절/익절 점검 ($MODE). 15:00대는 진입과 겹치지 않게 제외
-1-58/3 9-14 * * 1-5 cd $REPO && $PY scripts/paper_trade.py exit$EXEC >> logs/exit.log 2>&1
-# 15:01 장 마감 직전 진입 판단 ($MODE). 진입/청산 동시실행(positions.json 경쟁) 회피
-1 15 * * 1-5 cd $REPO && $PY scripts/paper_trade.py entry$EXEC >> logs/entry.log 2>&1
-# 15:35 당일 분봉 적재 (백테스트 히스토리 누적)
-35 15 * * 1-5 cd $REPO && $PY scripts/record_today.py >> logs/record.log 2>&1
-$END_MARKER"
+block="${MARKER}
+# 08:40 장 전 자동 스크리닝 -> watchlist 생성 + Telegram 알림
+40 8 * * 1-5 cd ${REPO} && ${PY} scripts/screen.py 2>&1 | tee -a logs/screen.log | tail -20 | ${PY} scripts/notify.py 스크리닝완료 --stdin
+# 09:01~14:58 3분마다 실시간 손절/익절 점검 (${MODE}). 15:00대는 진입과 겹치지 않게 제외
+1-58/3 9-14 * * 1-5 cd ${REPO} && ${PY} scripts/paper_trade.py exit${EXEC} >> logs/exit.log 2>&1
+# 15:01 장 마감 직전 진입 판단 (${MODE}) + Telegram 알림
+1 15 * * 1-5 cd ${REPO} && ${PY} scripts/paper_trade.py entry${EXEC} 2>&1 | tee -a logs/entry.log | tail -20 | ${PY} scripts/notify.py 진입판단완료 --stdin
+# 15:35 당일 분봉 적재 (백테스트 히스토리 누적) + Telegram 알림
+35 15 * * 1-5 cd ${REPO} && ${PY} scripts/record_today.py 2>&1 | tee -a logs/record.log | tail -5 | ${PY} scripts/notify.py 일봉적재완료 --stdin
+${END_MARKER}"
 
 printf '%s\n%s\n' "$cleaned" "$block" | crontab -
 echo "trader-cron 등록 완료 (python: $PY):"

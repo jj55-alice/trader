@@ -15,7 +15,7 @@ from pathlib import Path
 from trader.broker.kis import KISClient
 from trader.data.kis_loader import build_today_daydata, fetch_universe_info
 from trader.data.models import StockMeta
-from trader.live.paper_trader import TRADE_LOG_PATH, PositionStore, WatchItem
+from trader.live.paper_trader import SIGNAL_LOG_PATH, TRADE_LOG_PATH, PositionStore, WatchItem
 from trader.strategy.params import StrategyParams
 from trader.strategy.strategy import evaluate
 from trader.universe.filter import passes_universe
@@ -80,6 +80,7 @@ def status_snapshot(
         "total_pnl": total_value - total_cost,
         "total_ret": (total_value / total_cost - 1.0) if total_cost else 0.0,
         "trades": recent_trades(),
+        "signal_history": recent_signals(),
     }
 
 
@@ -111,6 +112,20 @@ def recent_trades(n: int = 15) -> list[dict]:
     if not TRADE_LOG_PATH.exists():
         return []
     lines = TRADE_LOG_PATH.read_text().splitlines()[-n:]
+    out = []
+    for ln in reversed(lines):
+        try:
+            out.append(json.loads(ln))
+        except json.JSONDecodeError:
+            pass
+    return out
+
+
+def recent_signals(n: int = 60) -> list[dict]:
+    """최근 N건의 평가 이력 (signals.jsonl). 최신순."""
+    if not SIGNAL_LOG_PATH.exists():
+        return []
+    lines = SIGNAL_LOG_PATH.read_text().splitlines()[-n:]
     out = []
     for ln in reversed(lines):
         try:

@@ -25,10 +25,12 @@ from trader.data.kis_loader import build_today_daydata, fetch_universe_info
 from trader.data.models import StockMeta
 from trader.data.recorder import save_day
 from trader.strategy.params import StrategyParams
+from trader.strategy.sizer import vol_target_qty
 from trader.strategy.strategy import Decision, evaluate
 
 STATE_PATH = Path("data/positions.json")
 TRADE_LOG_PATH = Path("data/trades.jsonl")
+SIGNAL_LOG_PATH = Path("data/signals.jsonl")
 
 
 def _sessions_between(entry: date, today: date) -> int:
@@ -114,9 +116,12 @@ class PaperTrader:
                 )
                 if record:
                     save_day(day)  # 분봉 히스토리 누적 (백테스트용)
-                results.append((w, evaluate(day, self.params)))
+                d = evaluate(day, self.params)
+                results.append((w, d))
+                self._log_signal(w.code, w.name, d)
             except Exception as e:  # noqa: BLE001
                 print(f"  ⚠️ {w.code} {w.name} 평가 실패(건너뜀): {e}")
+                self._log_signal_error(w.code, w.name, str(e))
         return results
 
     def run_entry(self, watchlist: list[WatchItem], trade_date: date) -> list[str]:
@@ -142,10 +147,20 @@ class PaperTrader:
             print("진입 대상 없음.")
             return []
 
-        alloc = self.capital / self.max_positions
         bought: list[str] = []
         for w, d in enters:
-            qty = int(math.floor(alloc / d.price)) if d.price > 0 else 0
+            if self.params.use_vol_sizing:
+                qty = vol_target_qty(
+                    price=d.price,
+                    daily_vol=d.daily_vol,
+                    capital=self.capital,
+                    target_vol_ratio=self.params.vol_target_ratio,
+                    max_ratio=self.params.vol_max_ratio,
+                    min_ratio=self.params.vol_min_ratio,
+                )
+            else:
+                alloc = self.capital / self.max_positions
+                qty = int(math.floor(alloc / d.price)) if d.price > 0 else 0
             if qty <= 0:
                 continue
             ok, odno = self._order(w.code, qty, side="buy")
@@ -159,7 +174,7 @@ class PaperTrader:
                                 reason=f"score {d.score:+.2f}")
             bought.append(w.code)
             print(f"  매수: {w.code} {w.name} {fill_qty}주 @ {fill_price:,.0f} "
-                  f"(score {d.score:+.2f})")
+                  f"(score {d.score:+.2f}, vol {d.daily_vol:.1%})")
         return bought
 
     # ---------------------------------------------------------------- 청산
@@ -241,6 +256,29 @@ class PaperTrader:
             rec["return"] = round(price / entry_price - 1.0, 4)
         TRADE_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
         with TRADE_LOG_PATH.open("a") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    def _log_signal(self, code: str, name: str, d) -> None:
+        rec = {
+            "ts": datetime.now().isoformat(timespec="seconds"),
+            "code": code, "name": name,
+            "enter": d.enter, "score": round(d.score, 3),
+            "price": d.price, "daily_vol": round(d.daily_vol, 5),
+            "reasons": d.reasons,
+        }
+        SIGNAL_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with SIGNAL_LOG_PATH.open("a") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    def _log_signal_error(self, code: str, name: str, error: str) -> None:
+        rec = {
+            "ts": datetime.now().isoformat(timespec="seconds"),
+            "code": code, "name": name,
+            "enter": False, "score": 0.0, "price": 0.0, "daily_vol": 0.0,
+            "reasons": [f"평가 실패: {error}"],
+        }
+        SIGNAL_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with SIGNAL_LOG_PATH.open("a") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
     # ---------------------------------------------------------------- 주문

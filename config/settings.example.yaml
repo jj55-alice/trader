@@ -11,8 +11,8 @@ kis:
 strategy:
   # Rule 7 유니버스
   min_trading_value: 500     # 억원
-  min_float_cap: 1000        # 억원
-  max_float_cap: 3000        # 억원
+  min_float_cap: 500         # 억원
+  max_float_cap: 5000        # 억원
   # Rule 1 변동성
   first30_minutes: 30
   min_first30_volatility: 0.015
@@ -28,6 +28,19 @@ strategy:
   supply_demand_lookback: 1     # 최근 N영업일 순매수 합
   block_on_net_sell: false      # 강한 순매도면 진입 차단
   net_sell_block: 50            # 순매도 -50억 이하면 차단 (block_on_net_sell=true일 때)
+  # 멀티팩터 추가 점수
+  use_factor_vs_ma60: true     # 장기 모멘텀 (진입가 > MA60+3%)
+  factor_vs_ma60_min: 0.03
+  score_vs_ma60: 0.3
+  use_factor_ma_accel: true    # 단기 가속 (MA5/MA20 이격 > 1%)
+  factor_ma_accel_min: 0.01
+  score_ma_accel: 0.2
+  # 포지션 사이징 (변동성 역비례)
+  use_vol_sizing: true      # true=변동성 타게팅, false=균등배분
+  vol_target_ratio: 0.01   # 포지션당 목표 일간 변동성 / 자본 (1%)
+  vol_max_ratio: 0.20      # 단일 포지션 최대 비율 (20%)
+  vol_min_ratio: 0.05      # 단일 포지션 최소 비율 (5%)
+  vol_fallback: 0.02       # 변동성 추정 불가 시 기본값 (2%)
   # 매매
   hold_days: 1
   # 실시간 리스크 청산 (0이면 비활성)
